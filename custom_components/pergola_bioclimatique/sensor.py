@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
@@ -99,6 +101,18 @@ class PergolaFinalTargetSensor(PergolaBaseSensor):
     @property
     def native_value(self) -> float:
         return self.coordinator.final_target
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Name the guard holding the pergola, so "it won't move" is legible.
+
+        A stable slug, not a translated string: `low_sun`, `rain`,
+        `safety_lock`, `wet_blades`, `parked_away`, `not_ready`, `no_cover`,
+        `manual`, `startup`, `calibrating`, `recalibration_failed`.
+        None when nothing is blocking — including when the pergola is simply
+        already within `deadband` of its target, which is the resting state.
+        """
+        return {"blocked_by": self.coordinator.blocked_by or None}
 
 
 class PergolaPvSmoothSensor(PergolaBaseSensor):

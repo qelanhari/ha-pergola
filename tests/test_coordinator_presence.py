@@ -22,9 +22,18 @@ pytest.importorskip("pytest_homeassistant_custom_component")
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
-from coordinator_harness import PRESENCE, mock_working_cover, state_event
+from coordinator_harness import (
+    COVER,
+    MOISTURE,
+    PRESENCE,
+    mock_working_cover,
+    state_event,
+)
 
-from custom_components.pergola_bioclimatique.const import MODE_WINTER
+from custom_components.pergola_bioclimatique.const import (
+    MODE_MANUAL,
+    MODE_WINTER,
+)
 
 from pytest_homeassistant_custom_component.common import async_mock_service
 
@@ -155,12 +164,12 @@ class TestResume:
         """A return that doesn't last must not bank credit toward the delay."""
         coordinator = await make_coordinator(presence="on")
         coordinator._presence_parked = True
-        coordinator._note_presence()
+        await coordinator._note_presence()
         assert coordinator._presence_on_since is not None
 
         hass.states.async_set(PRESENCE, "off")
         await hass.async_block_till_done()
-        coordinator._note_presence()
+        await coordinator._note_presence()
 
         assert coordinator._presence_on_since is None
 
@@ -303,3 +312,322 @@ class TestPresenceListener:
             await hass.async_block_till_done()
 
         refresh.assert_called_once()
+
+
+class TestResumeIsNotGatedOnTheWeather:
+    """The regression class: bookkeeping runs before every movement guard.
+
+    v1.22.0 called ``_note_presence`` *below* the elevation and humidity
+    guards, so on the maintainer's install ten hours of humidity above the
+    threshold meant the resume clock never started. The pergola stayed
+    parked "for an empty house" a day and a half after everyone got home.
+    """
+
+    async def test_humidity_alone_no_longer_blocks_anything(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        """Muggy air is not wet blades — the original freeze, at the root.
+
+        Humidity above the threshold used to skip the whole cycle. With no
+        rain on record it must now be inert: the latch clears *and* the
+        pergola tracks.
+        """
+        coordinator = await make_coordinator(
+            tilt=20, presence="on", humidity="90"
+        )
+        assert coordinator._rain_last_on is None
+        coordinator._presence_parked = True
+        coordinator._presence_on_since = dt_util.utcnow() - timedelta(
+            minutes=31
+        )
+        calls = async_mock_service(hass, "cover", "set_cover_tilt_position")
+
+        await coordinator._async_update_data()
+
+        assert coordinator._presence_parked is False
+        assert len(calls) == 1
+        assert coordinator.blocked_by == ""
+
+    async def test_wet_blades_still_resume(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        """A guard that really does block movement must not block the clock."""
+        coordinator = await make_coordinator(
+            tilt=0, presence="on", moisture="on"
+        )
+        coordinator._presence_parked = True
+        coordinator._presence_on_since = dt_util.utcnow() - timedelta(
+            minutes=31
+        )
+        calls = async_mock_service(hass, "cover", "set_cover_tilt_position")
+
+        await coordinator._async_update_data()
+
+        assert coordinator._presence_parked is False
+        # …and nothing moved: the blades are still wet, as intended.
+        assert len(calls) == 0
+        assert coordinator.blocked_by == "wet_blades"
+
+    async def test_clock_starts_below_min_elevation(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        """Coming home after dark banks the wait instead of losing it."""
+        coordinator = await make_coordinator(
+            tilt=0, presence="on", elevation="5"
+        )
+        coordinator._presence_parked = True
+        calls = async_mock_service(hass, "cover", "set_cover_tilt_position")
+
+        await coordinator._async_update_data()
+
+        assert coordinator._presence_on_since is not None
+        assert coordinator._presence_parked is True
+        assert len(calls) == 0
+        assert coordinator.blocked_by == "low_sun"
+
+    async def test_rain_hold_still_resumes(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        """Same for rain — the hold is about talking to the controller."""
+        coordinator = await make_coordinator(
+            tilt=0, presence="on", rain="on"
+        )
+        coordinator._presence_parked = True
+        coordinator._presence_on_since = dt_util.utcnow() - timedelta(
+            minutes=31
+        )
+
+        await coordinator._async_update_data()
+
+        assert coordinator._presence_parked is False
+        assert coordinator.blocked_by == "rain"
+
+    async def test_safety_lock_still_resumes(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        """A closing lock holds the blades, not the bookkeeping."""
+        coordinator = await make_coordinator(
+            tilt=0, presence="on", lock="temperature"
+        )
+        coordinator._presence_parked = True
+        coordinator._presence_on_since = dt_util.utcnow() - timedelta(
+            minutes=31
+        )
+
+        await coordinator._async_update_data()
+
+        assert coordinator._presence_parked is False
+        assert coordinator.blocked_by == "safety_lock"
+
+    async def test_manual_mode_still_tracks_the_clock(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        """Manuel disables movement, not bookkeeping.
+
+        Otherwise switching back to Ete would restart a wait that has
+        already been served.
+        """
+        coordinator = await make_coordinator(presence="on", mode=MODE_MANUAL)
+
+        await coordinator._async_update_data()
+
+        assert coordinator._presence_on_since is not None
+        assert coordinator.blocked_by == "manual"
+
+    async def test_unlatch_survives_a_restart(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        """An unlatch decided on a blocked cycle must be persisted.
+
+        The cycle's normal save is past the humidity guard, so without
+        ``_note_presence`` saving for itself the latch would come back on
+        the next restart.
+        """
+        coordinator = await make_coordinator(
+            tilt=0, presence="on", elevation="5"
+        )
+        coordinator._presence_parked = True
+        coordinator._presence_on_since = dt_util.utcnow() - timedelta(
+            minutes=31
+        )
+
+        await coordinator._async_update_data()
+        assert coordinator._presence_parked is False
+
+        second = await make_coordinator(tilt=0, presence="on", elevation="5")
+        assert second._presence_parked is False
+
+    async def test_broken_tracker_fails_open(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        """An unreadable source counts as present, here too.
+
+        Holding the clock on a missing reading would be the worse failure
+        mode: a deleted presence entity would keep the pergola shut for
+        good. Unknown reads as present everywhere else in the integration
+        for the same reason, and now does so on blocked cycles as well.
+        """
+        coordinator = await make_coordinator(
+            tilt=0, presence="unknown", elevation="5"
+        )
+        coordinator._presence_parked = True
+        coordinator._presence_on_since = dt_util.utcnow() - timedelta(
+            minutes=31
+        )
+
+        await coordinator._async_update_data()
+
+        assert coordinator._presence_parked is False
+
+    async def test_first_run_does_not_touch_the_clock(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        """The boot cycle can't trust the presence entity yet.
+
+        At that point it often hasn't loaded, and an unreadable source
+        counts as present — so stamping here would bank a false arrival and
+        (now that the stamp is persisted) write it to the store. One cycle
+        later the entity is there.
+        """
+        coordinator = await make_coordinator(presence="on")
+        coordinator._first_run = True
+        coordinator._presence_parked = True
+        coordinator._presence_on_since = None
+
+        await coordinator._async_update_data()
+
+        assert coordinator._presence_on_since is None
+        assert coordinator._presence_parked is True
+        assert coordinator.blocked_by == "startup"
+
+
+class TestDiagnostics:
+    """`blocked_by` and the resume countdown, the two things that were
+    invisible when this bug was diagnosed."""
+
+    async def test_blocked_by_is_empty_when_moving(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        coordinator = await make_coordinator(tilt=20)
+        async_mock_service(hass, "cover", "set_cover_tilt_position")
+
+        await coordinator._async_update_data()
+
+        assert coordinator.blocked_by == ""
+
+    async def test_away_outranks_deadband(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        """A parked pergola already at 0% reports why a human cares."""
+        coordinator = await make_coordinator(tilt=0, presence="off")
+        coordinator._presence_parked = True
+
+        await coordinator._async_update_data()
+
+        assert coordinator.blocked_by == "parked_away"
+
+    async def test_countdown_while_waiting_out_the_delay(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        coordinator = await make_coordinator(tilt=0, presence="on")
+        coordinator._presence_parked = True
+        coordinator._presence_on_since = dt_util.utcnow() - timedelta(
+            minutes=10
+        )
+
+        remaining = coordinator.presence_resume_remaining
+
+        assert remaining is not None
+        assert 19.5 <= remaining <= 20.5
+
+    async def test_countdown_is_none_when_not_parked(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        coordinator = await make_coordinator(presence="on")
+
+        assert coordinator.presence_resume_remaining is None
+
+    async def test_countdown_is_none_while_away(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        """The clock is reset while nobody's home, so there's nothing to show."""
+        coordinator = await make_coordinator(tilt=0, presence="off")
+        coordinator._presence_parked = True
+
+        await coordinator._async_update_data()
+
+        assert coordinator.presence_resume_remaining is None
+
+    async def test_no_save_when_nothing_changed(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        """The persistence is gated on an actual mutation.
+
+        A blocked cycle that finds the clock already stamped must not write
+        the store — otherwise relocating the bookkeeping to the top of the
+        loop would double every install's write rate.
+        """
+        coordinator = await make_coordinator(
+            tilt=0, presence="on", elevation="5"
+        )
+        # First blocked cycle stamps the clock (and saves).
+        await coordinator._async_update_data()
+        assert coordinator._presence_on_since is not None
+
+        with patch.object(
+            coordinator, "_save_state", AsyncMock()
+        ) as save:
+            await coordinator._async_update_data()
+
+        save.assert_not_called()
+
+    async def test_clock_start_survives_a_restart(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        """The stamp itself is persisted, not just the unlatch.
+
+        Without it, a restart during the resume delay would restart the
+        whole 30 minutes.
+        """
+        coordinator = await make_coordinator(
+            tilt=0, presence="on", elevation="5"
+        )
+        await coordinator._async_update_data()
+        stamped = coordinator._presence_on_since
+        assert stamped is not None
+
+        second = await make_coordinator(tilt=0, presence="on", elevation="5")
+        assert second._presence_on_since == stamped
+
+    async def test_reason_does_not_leak_across_cycles(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        """Cleared at the top of every cycle, so a stale reason can't stick."""
+        coordinator = await make_coordinator(tilt=0, moisture="on")
+        await coordinator._async_update_data()
+        assert coordinator.blocked_by == "wet_blades"
+
+        hass.states.async_set(MOISTURE, "off")
+        await hass.async_block_till_done()
+        async_mock_service(hass, "cover", "set_cover_tilt_position")
+
+        await coordinator._async_update_data()
+
+        assert coordinator.blocked_by == ""
+
+    async def test_at_target_is_not_a_blocking_reason(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        """Sitting on the target is the healthy state, not a block."""
+        coordinator = await make_coordinator(tilt=20)
+        async_mock_service(hass, "cover", "set_cover_tilt_position")
+        await coordinator._async_update_data()
+        target = coordinator.final_target
+
+        hass.states.async_set(
+            COVER, "open", {"current_tilt_position": target}
+        )
+        await hass.async_block_till_done()
+        await coordinator._async_update_data()
+
+        assert coordinator.blocked_by == ""

@@ -16,6 +16,7 @@
           "light_sensor_entity": "Outdoor light sensor",
           "humidity_entity": "Humidity sensor",
           "rain_entity": "Rain sensor",
+          "moisture_entity": "Wetness sensor",
           "presence_entity": "Presence sensor",
           "priority_lock_entity": "Safety lock originator sensor"
         },
@@ -23,8 +24,9 @@
           "cover_entity": "The Home Assistant cover entity that tilts your pergola blades.",
           "pv_power_entity": "Optional. Lets the pergola detect when it's cloudy and stop chasing the sun. Use either a PV power sensor or an outdoor light sensor — both work.",
           "light_sensor_entity": "Optional. Alternative to PV power for sunny/cloudy detection.",
-          "humidity_entity": "Optional. Pauses the automation when humidity is too high (e.g. during a storm).",
+          "humidity_entity": "Optional. Used as a stand-in for a wetness pad: after rain, humidity above the maximum keeps a closed pergola closed. Humid air on its own, with no rain on record, never holds it.",
           "rain_entity": "Optional. Any on/off entity that reports rain — a rain contact on a smart input, a weather binary sensor, or a helper you debounce yourself. While it reads on, the integration issues no movement commands at all: your pergola's own controller has already closed the blades on its rain signal and would refuse them anyway.",
+          "moisture_entity": "Optional. A moisture/leak pad mounted where water collects. This is what decides whether the blades still hold rainwater: opening a closed pergola tips the channels onto whoever is underneath. A readable pad is trusted in both directions — when it says dry, the pergola opens even if the air is humid.",
           "presence_entity": "Optional, summer mode only. Any entity reporting `home`/`not_home` or `on`/`off` — a person, device_tracker, presence helper or group. When nobody is home the pergola keeps tracking until the algorithm's next natural close through 0%, parks there, and stays shut across days. Tracking resumes once presence has been back for the resume delay. An unknown or unavailable source counts as present, so a broken tracker never parks the pergola.",
           "priority_lock_entity": "Optional. For pergola controllers (e.g. Somfy io) that expose a priority lock. The sensor must report exactly `rain`, `temperature` or `security`. **`temperature` and `security` close the pergola** — those are hardware-protection alarms. A `rain` origin is deliberately ignored: the Rain sensor above is the authority on rain, and this value typically lags it by many minutes, so trusting it could keep the pergola frozen. A reported lock is also used to recognise a command the controller refused, so that isn't mistaken for a mechanical fault."
         }
@@ -81,6 +83,8 @@
           "humidity_max": "Maximum humidity",
           "min_elevation": "Minimum sun elevation",
           "rain_clear_delay": "Rain clear delay",
+          "dry_floor_delay": "Minimum drying time",
+          "humid_dry_delay": "Humid drying window",
           "presence_resume_delay": "Presence resume delay"
         },
         "data_description": {
@@ -89,9 +93,11 @@
           "deadband": "Minimum change needed to trigger a movement (small adjustments are ignored).",
           "cloudy_target": "Position used when it's cloudy, in standby, or outside the sun-exposure window. Default 60% is a sweet spot: enough shade for diffuse light, enough opening for a view. In summer it also caps the sun-tracking target: blades ramp up to this position (never past perpendicular) in the afternoon and rest there.",
           "min_useful_percent": "Below this target, the pergola switches to the cloudy/standby position instead — avoids tiny early-morning movements.",
-          "humidity_max": "Above this humidity, the automation is paused (useful when a wet pergola shouldn't move).",
+          "humidity_max": "Above this humidity, and only within the humid drying window after actual rain, the blades count as wet and a closed pergola stays closed. It no longer pauses the automation on its own.",
           "min_elevation": "Below this sun elevation (e.g. dawn/dusk), the control loop and morning calibration stay idle.",
           "rain_clear_delay": "How long the rain hold stays on after the rain sensor goes dry — stops a shower that flickers dry for a minute from resuming tracking immediately. Set to 0 if your rain entity already debounces itself.",
+          "dry_floor_delay": "Minutes after the last rain during which the blades count as wet even if the wetness pad already reads dry. The pad is small and exposed; the blade channels pool water and dry slower. Set to 0 to trust the pad alone.",
+          "humid_dry_delay": "Only used when no wetness pad is readable. Minutes after the last rain during which humidity above the maximum counts as wet blades. Set to 0 to never infer wetness from humidity.",
           "presence_resume_delay": "How long presence must be continuously back before summer tracking resumes. Stops a brief return — or a geofence flap — from re-opening a pergola that has parked closed. Set to 0 to resume on the first present reading."
         }
       },
@@ -150,6 +156,7 @@
           "light_sensor_entity": "Outdoor light sensor",
           "humidity_entity": "Humidity sensor",
           "rain_entity": "Rain sensor",
+          "moisture_entity": "Wetness sensor",
           "presence_entity": "Presence sensor",
           "priority_lock_entity": "Safety lock originator sensor"
         },
@@ -157,8 +164,9 @@
           "cover_entity": "The Home Assistant cover entity that tilts your pergola blades.",
           "pv_power_entity": "Optional. Lets the pergola detect when it's cloudy and stop chasing the sun.",
           "light_sensor_entity": "Optional. Alternative to PV power for sunny/cloudy detection.",
-          "humidity_entity": "Optional. Pauses the automation when humidity is too high.",
+          "humidity_entity": "Optional. Stand-in for a wetness pad — after rain, high humidity keeps a closed pergola closed. Humid air alone never holds it.",
           "rain_entity": "Optional. Any on/off entity that reports rain. While it reads on, the integration issues no movement commands at all — your pergola's controller closes the blades itself. Tune the release delay with **Rain clear delay** in the next step.",
+          "moisture_entity": "Optional. Surface-wetness pad. Keeps a closed pergola closed until the blades are dry, so opening doesn't tip water out. Trusted over humidity when it is readable.",
           "presence_entity": "Optional, summer mode only. When nobody is home the pergola parks closed at the next close through 0% and stays shut until presence returns for the resume delay. Winter mode is unaffected.",
           "priority_lock_entity": "Optional. For pergola controllers (e.g. Somfy io) that expose a priority lock. `temperature` and `security` close the pergola; a `rain` origin is ignored in favour of the Rain sensor, which reacts far sooner."
         }
@@ -215,6 +223,8 @@
           "humidity_max": "Maximum humidity",
           "min_elevation": "Minimum sun elevation",
           "rain_clear_delay": "Rain clear delay",
+          "dry_floor_delay": "Minimum drying time",
+          "humid_dry_delay": "Humid drying window",
           "presence_resume_delay": "Presence resume delay"
         },
         "data_description": {
@@ -223,9 +233,11 @@
           "deadband": "Minimum position change required to trigger a movement.",
           "cloudy_target": "Position used when cloudy, in standby, or outside the sun-exposure window. Also caps the summer afternoon ramp (never past perpendicular blades).",
           "min_useful_percent": "Below this target, switch to the standby position instead.",
-          "humidity_max": "Above this humidity, the automation is paused.",
+          "humidity_max": "Above this humidity, and only after actual rain, the blades count as wet and a closed pergola stays closed.",
           "min_elevation": "Below this sun elevation, the control loop and morning calibration are inactive.",
           "rain_clear_delay": "How long the rain hold stays on after the rain sensor goes dry. Set to 0 if your rain entity already debounces itself.",
+          "dry_floor_delay": "Minutes after rain during which the blades count as wet even if the pad reads dry — the channels dry slower than the pad. 0 = trust the pad alone.",
+          "humid_dry_delay": "Fallback for installs with no wetness pad: minutes after rain during which humidity above the maximum counts as wet blades. 0 = never infer wetness from humidity.",
           "presence_resume_delay": "How long presence must be continuously back before summer tracking resumes. Stops a brief return — or a geofence flap — from re-opening a pergola that has parked closed. Set to 0 to resume on the first present reading."
         }
       },
@@ -292,6 +304,9 @@
       },
       "rain_hold": {
         "name": "Rain Hold"
+      },
+      "blades_wet": {
+        "name": "Blades wet"
       },
       "presence_parked": {
         "name": "Closed – Away"

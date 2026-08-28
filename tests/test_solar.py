@@ -23,7 +23,9 @@ from solar import (  # noqa: E402
     is_sunny,
     panel_cos_aoi,
     presence_is_away,
+    blades_wet,
     presence_resume_ready,
+    presence_resume_remaining,
     quantize,
     rain_hold_active,
     smooth_pv,
@@ -524,6 +526,111 @@ class TestPresenceHelpers:
     def test_zero_delay_resumes_on_first_reading(self) -> None:
         assert presence_resume_ready(0, 0) is True
         assert presence_resume_ready(None, 0) is False
+
+    @pytest.mark.parametrize(
+        ("seconds", "expected"),
+        [
+            (None, None),    # away — no clock to count down
+            (0, 30.0),       # just walked in
+            (15 * 60, 15.0),
+            (1799, 0.0),     # rounds to 0.0 but is not yet ready
+            (1800, 0.0),     # exactly the delay
+            (86400, 0.0),    # never negative
+        ],
+    )
+    def test_resume_countdown(self, seconds, expected) -> None:
+        assert presence_resume_remaining(seconds, 30) == expected
+
+    def test_zero_delay_countdown_is_zero(self) -> None:
+        assert presence_resume_remaining(0, 0) == 0.0
+        assert presence_resume_remaining(None, 0) is None
+
+    @pytest.mark.parametrize("delay", [0, 1, 30, 180])
+    @pytest.mark.parametrize("seconds", [0, 1, 59, 60, 1799, 1800, 10801])
+    def test_countdown_and_readiness_agree(self, seconds, delay) -> None:
+        """The countdown must hit zero exactly when the gate opens.
+
+        Not the same as `== 0.0`: the countdown is rounded to one decimal
+        for display, so 1799 s of a 30 min delay also renders 0.0 while
+        `presence_resume_ready` is still False. The invariant that matters
+        is that a *non-zero* countdown never coexists with readiness.
+        """
+        remaining = presence_resume_remaining(seconds, delay)
+        if presence_resume_ready(seconds, delay):
+            assert remaining == 0.0
+        else:
+            assert remaining is None or remaining >= 0.0
+
+
+class TestBladesWet:
+    """When opening a closed pergola would tip water out of the channels.
+
+    Calibrated against 11 days of real history from the reference install:
+    the wetness pad outlasted the rain flag by +90 to +496 min on every rain
+    episode, and 14 of 30 pad episodes were dew with no rain within 3 h.
+    """
+
+    # (moisture_on, seconds_since_rain, humidity)
+    DEFAULTS = dict(humidity_max=80, dry_floor_minutes=60, humid_dry_minutes=480)
+
+    def _wet(self, moisture, seconds, humidity, **over):
+        kwargs = {**self.DEFAULTS, **over}
+        return blades_wet(moisture, seconds, humidity, **kwargs)
+
+    @pytest.mark.parametrize("seconds", [None, 0, 3600, 86400 * 7])
+    @pytest.mark.parametrize("humidity", [None, 10.0, 99.0])
+    def test_pad_on_always_wet(self, seconds, humidity) -> None:
+        """Dew counts: it is real water on the blades, rain or not."""
+        assert self._wet(True, seconds, humidity) is True
+
+    @pytest.mark.parametrize("moisture", [False, None])
+    def test_humid_air_with_no_rain_on_record_is_dry(self, moisture) -> None:
+        """The day-long-freeze regression, at the level of the predicate.
+
+        83-90%% RH for ten hours with the last rain a day earlier must not
+        read as wet blades — with either a dry pad or no pad at all.
+        """
+        assert self._wet(moisture, None, 95.0) is False
+
+    def test_floor_holds_briefly_after_rain(self) -> None:
+        """Net for a pad that dries faster than the blade channels."""
+        assert self._wet(False, 30 * 60, 50.0) is True
+
+    def test_floor_releases_past_the_window(self) -> None:
+        assert self._wet(False, 90 * 60, 50.0) is False
+
+    def test_dry_pad_outranks_high_humidity(self) -> None:
+        """The correction that keeps the muggy-day lockup from returning.
+
+        Rain three hours ago, air still at 90%%, but the pad says dry — and
+        the pad is the only thing here actually measuring surface water.
+        """
+        assert self._wet(False, 3 * 3600, 90.0) is False
+
+    def test_humidity_is_the_pads_stand_in(self) -> None:
+        """No pad reading: humidity + real rain is the best guess available."""
+        assert self._wet(None, 3 * 3600, 90.0) is True
+
+    def test_stand_in_expires(self) -> None:
+        assert self._wet(None, 9 * 3600, 90.0) is False
+
+    def test_stand_in_needs_the_threshold(self) -> None:
+        assert self._wet(None, 3 * 3600, 70.0) is False
+
+    def test_unreadable_humidity_is_not_dry(self) -> None:
+        """None humidity must not be coerced to 0 — only the floor applies."""
+        assert self._wet(None, 30 * 60, None) is True
+        assert self._wet(None, 3 * 3600, None) is False
+
+    def test_zero_floor_disables_the_floor(self) -> None:
+        assert self._wet(False, 30 * 60, 50.0, dry_floor_minutes=0) is False
+
+    def test_zero_window_disables_the_stand_in(self) -> None:
+        assert self._wet(None, 3 * 3600, 90.0, humid_dry_minutes=0) is False
+
+    def test_no_sensors_at_all_is_dry(self) -> None:
+        """A bare install must never sit shut waiting for a signal."""
+        assert self._wet(None, None, None) is False
 
 
 class TestComputePvThreshold:

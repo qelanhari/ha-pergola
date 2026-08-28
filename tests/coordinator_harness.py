@@ -14,6 +14,8 @@ COVER = "cover.pergola"
 RAIN = "binary_sensor.rain"
 LOCK = "sensor.lock_originator"
 PRESENCE = "input_boolean.presence"
+HUMIDITY = "sensor.humidity"
+MOISTURE = "binary_sensor.moisture_pad"
 AZIMUTH = "sensor.sun_azimuth"
 ELEVATION = "sensor.sun_elevation"
 
@@ -26,6 +28,8 @@ def entry_data(**overrides) -> dict:
         "sun_elevation_entity": ELEVATION,
         "rain_entity": RAIN,
         "presence_entity": PRESENCE,
+        "humidity_entity": HUMIDITY,
+        "moisture_entity": MOISTURE,
         "priority_lock_entity": LOCK,
         "face_azimuth": 180,
         "max_opening_angle": 135,
@@ -44,6 +48,8 @@ def entry_data(**overrides) -> dict:
         "humidity_max": 80,
         "min_elevation": 20,
         "rain_clear_delay": 10,
+        "dry_floor_delay": 60,
+        "humid_dry_delay": 480,
         "presence_resume_delay": 30,
     }
     data.update(overrides)

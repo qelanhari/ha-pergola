@@ -27,6 +27,10 @@ CONF_PV_POWER_ENTITY = "pv_power_entity"
 CONF_LIGHT_SENSOR_ENTITY = "light_sensor_entity"
 CONF_HUMIDITY_ENTITY = "humidity_entity"
 CONF_RAIN_ENTITY = "rain_entity"
+# Surface-wetness pad (device_class moisture, typically). Measures water
+# actually sitting on the pergola, which is what decides whether opening
+# would tip the blade channels onto anyone underneath.
+CONF_MOISTURE_ENTITY = "moisture_entity"
 CONF_PRESENCE_ENTITY = "presence_entity"
 CONF_PRIORITY_LOCK_ENTITY = "priority_lock_entity"
 # Unread since v1.21.0: the controller's lock timer proved unreliable and
@@ -56,6 +60,8 @@ CONF_MIN_USEFUL_PERCENT = "min_useful_percent"
 CONF_HUMIDITY_MAX = "humidity_max"
 CONF_MIN_ELEVATION = "min_elevation"
 CONF_RAIN_CLEAR_DELAY = "rain_clear_delay"
+CONF_DRY_FLOOR_DELAY = "dry_floor_delay"
+CONF_HUMID_DRY_DELAY = "humid_dry_delay"
 CONF_PRESENCE_RESUME_DELAY = "presence_resume_delay"
 
 # Config keys — Step 4: Cloud detection
@@ -123,6 +129,18 @@ DEFAULT_MIN_ELEVATION = 20
 # Minutes the rain hold stays active after the rain sensor goes dry.
 # 0 = trust the entity as-is (for a source that debounces itself).
 DEFAULT_RAIN_CLEAR_DELAY = 10
+# Minutes after the last rain during which the blades count as wet even if
+# the moisture pad already reads dry. The pad is small and exposed; the blade
+# channels pool water and dry slower. 60 sits below the shortest drying lag
+# ever observed on the reference install (+90 min past the rain sensor going
+# dry), so it never binds while the pad works — it only covers a pad that is
+# stuck off or dries anomalously fast. 0 = trust the pad alone.
+DEFAULT_DRY_FLOOR_DELAY = 60
+# Minutes after the last rain during which high humidity alone counts as wet
+# blades. Only reachable when no moisture pad is readable, so this is what
+# installs without a pad get. 480 is sized to the longest lag observed
+# (+496 min). 0 = never infer wetness from humidity.
+DEFAULT_HUMID_DRY_DELAY = 480
 # Minutes presence must be continuously back before summer tracking resumes.
 # Guards against geofence flaps re-opening the pergola for a brief visit.
 DEFAULT_PRESENCE_RESUME_DELAY = 30
@@ -164,4 +182,10 @@ LOCK_ORIGINS = [LOCK_RAIN, LOCK_TEMPERATURE, LOCK_SECURITY]
 LOCK_CLOSING_ORIGINS = (LOCK_TEMPERATURE, LOCK_SECURITY)
 
 # Platforms
+# A cover reporting a couple of percent is mechanically shut. Used both for
+# verifying a close and for deciding whether the pergola counts as "closed"
+# for the wet gate — 0% is what rain leaves behind, and anything above it
+# means something already opened the pergola and drained the channels.
+CLOSED_THRESHOLD = 5
+
 PLATFORMS = ["sensor", "binary_sensor", "select", "button"]

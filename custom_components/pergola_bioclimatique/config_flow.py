@@ -51,6 +51,9 @@ from .const import (
     CONF_MAX_OPENING_ANGLE,
     CONF_MIN_ELEVATION,
     CONF_MIN_USEFUL_PERCENT,
+    CONF_MOISTURE_ENTITY,
+    CONF_DRY_FLOOR_DELAY,
+    CONF_HUMID_DRY_DELAY,
     CONF_PRESENCE_ENTITY,
     CONF_PRESENCE_RESUME_DELAY,
     CONF_PRIORITY_LOCK_ENTITY,
@@ -79,6 +82,8 @@ from .const import (
     DEFAULT_FACE_AZIMUTH,
     DEFAULT_PERGOLA_MODEL,
     DEFAULT_HUMIDITY_MAX,
+    DEFAULT_DRY_FLOOR_DELAY,
+    DEFAULT_HUMID_DRY_DELAY,
     DEFAULT_HYSTERESIS_DURATION,
     DEFAULT_LUX_AZ_MAX,
     DEFAULT_LUX_AZ_MIN,
@@ -206,6 +211,7 @@ ENTITY_KEYS = (
     CONF_LIGHT_SENSOR_ENTITY,
     CONF_HUMIDITY_ENTITY,
     CONF_RAIN_ENTITY,
+    CONF_MOISTURE_ENTITY,
     CONF_PRESENCE_ENTITY,
     CONF_PRIORITY_LOCK_ENTITY,
 )
@@ -214,6 +220,10 @@ ENTITY_KEYS = (
 # a rain contact wired to a Shelly input reports device_class "power", so
 # filtering on "moisture" would hide the very sensor this is for.
 RAIN_ENTITY_DOMAINS = ["binary_sensor", "input_boolean", "switch"]
+
+# Same reasoning as RAIN_ENTITY_DOMAINS: no device_class filter, because a
+# template pad or a leak sensor wired through an input won't carry "moisture".
+MOISTURE_ENTITY_DOMAINS = ["binary_sensor", "input_boolean"]
 
 # Presence accepts both state vocabularies: home/not_home (person,
 # device_tracker, zone) and on/off (binary_sensor, input_boolean, group).
@@ -278,6 +288,10 @@ def _entity_schema(
 
     schema[vol.Optional(CONF_RAIN_ENTITY, **_suggest(CONF_RAIN_ENTITY))] = (
         EntitySelector(EntitySelectorConfig(domain=RAIN_ENTITY_DOMAINS))
+    )
+
+    schema[vol.Optional(CONF_MOISTURE_ENTITY, **_suggest(CONF_MOISTURE_ENTITY))] = (
+        EntitySelector(EntitySelectorConfig(domain=MOISTURE_ENTITY_DOMAINS))
     )
 
     schema[
@@ -497,6 +511,24 @@ def _operation_schema(defaults: dict[str, Any] | None = None) -> vol.Schema:
             ): NumberSelector(
                 NumberSelectorConfig(
                     min=0, max=60, step=1, mode=NumberSelectorMode.BOX,
+                    unit_of_measurement="min",
+                )
+            ),
+            vol.Required(
+                CONF_DRY_FLOOR_DELAY,
+                default=d.get(CONF_DRY_FLOOR_DELAY, DEFAULT_DRY_FLOOR_DELAY),
+            ): NumberSelector(
+                NumberSelectorConfig(
+                    min=0, max=240, step=5, mode=NumberSelectorMode.BOX,
+                    unit_of_measurement="min",
+                )
+            ),
+            vol.Required(
+                CONF_HUMID_DRY_DELAY,
+                default=d.get(CONF_HUMID_DRY_DELAY, DEFAULT_HUMID_DRY_DELAY),
+            ): NumberSelector(
+                NumberSelectorConfig(
+                    min=0, max=720, step=15, mode=NumberSelectorMode.BOX,
                     unit_of_measurement="min",
                 )
             ),

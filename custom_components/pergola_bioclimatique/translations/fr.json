@@ -16,6 +16,7 @@
           "light_sensor_entity": "Capteur de luminosité extérieure",
           "humidity_entity": "Capteur d'humidité",
           "rain_entity": "Capteur de pluie",
+          "moisture_entity": "Capteur d'humidité de surface",
           "presence_entity": "Capteur de présence",
           "priority_lock_entity": "Capteur de verrouillage sécurité"
         },
@@ -23,8 +24,9 @@
           "cover_entity": "L'entité cover Home Assistant qui incline les lames de votre pergola.",
           "pv_power_entity": "Optionnel. Permet à la pergola de détecter les passages nuageux et d'arrêter de suivre le soleil. PV ou capteur de luminosité, les deux fonctionnent.",
           "light_sensor_entity": "Optionnel. Alternative au capteur PV pour la détection ensoleillé/nuageux.",
-          "humidity_entity": "Optionnel. Met l'automatisation en pause quand l'humidité est trop élevée (orage, pluie).",
+          "humidity_entity": "Optionnel. Utilisé comme substitut au capteur de surface : après la pluie, une humidité supérieure au maximum maintient la pergola fermée. L'air humide seul, sans pluie enregistrée, ne la bloque jamais.",
           "rain_entity": "Optionnel. N'importe quelle entité on/off qui signale la pluie — un contact de pluie sur une entrée connectée, un capteur météo binaire, ou un assistant que vous temporisez vous-même. Tant qu'elle est à « on », l'intégration n'envoie plus aucune commande de mouvement : le boîtier de votre pergola a déjà fermé les lames sur son propre signal de pluie et les refuserait de toute façon.",
+          "moisture_entity": "Optionnel. Un capteur de fuite/humidité placé là où l'eau s'accumule. C'est lui qui détermine si les lames retiennent encore de l'eau : ouvrir une pergola fermée déverse le contenu des lames sur les personnes en dessous. Un capteur lisible fait foi dans les deux sens — s'il indique sec, la pergola s'ouvre même si l'air est humide.",
           "presence_entity": "Optionnel, mode été uniquement. N'importe quelle entité renvoyant `home`/`not_home` ou `on`/`off` — une personne, un device_tracker, un assistant de présence ou un groupe. Quand la maison est vide, la pergola continue de suivre le soleil jusqu'à la prochaine fermeture naturelle par 0 % de l'algorithme, s'y arrête, et reste fermée les jours suivants. Le suivi reprend une fois la présence revenue pendant le délai de reprise. Une source inconnue ou indisponible compte comme présente : un capteur en panne ne ferme donc jamais la pergola.",
           "priority_lock_entity": "Optionnel. Pour les boîtiers de pergola (Somfy io par exemple) qui exposent un verrou prioritaire. Le capteur doit renvoyer exactement `rain`, `temperature` ou `security`. **`temperature` et `security` ferment la pergola** — ce sont des alarmes de protection matérielle. Un verrou `rain` est volontairement ignoré : le « Capteur de pluie » ci-dessus fait autorité sur la pluie, et cette valeur est typiquement en retard de plusieurs minutes ; s'y fier pourrait laisser la pergola figée. Un verrou signalé sert aussi à reconnaître une commande refusée par le boîtier, pour ne pas la confondre avec une panne mécanique."
         }
@@ -81,6 +83,8 @@
           "humidity_max": "Humidité maximum",
           "min_elevation": "Élévation solaire minimum",
           "rain_clear_delay": "Délai de fin de pluie",
+          "dry_floor_delay": "Temps de séchage minimum",
+          "humid_dry_delay": "Fenêtre de séchage humide",
           "presence_resume_delay": "Délai de reprise après retour"
         },
         "data_description": {
@@ -89,9 +93,11 @@
           "deadband": "Changement minimum requis pour déclencher un mouvement (les petits ajustements sont ignorés).",
           "cloudy_target": "Position utilisée quand il fait nuageux, en standby, ou hors de la fenêtre d'exposition. Défaut 60 % : un bon compromis entre ombre et vue. En été, elle plafonne aussi la cible de suivi du soleil : les lames montent jusqu'à cette position (jamais au-delà de la perpendiculaire) l'après-midi et s'y arrêtent.",
           "min_useful_percent": "En dessous de cette cible, la pergola passe en position nuageux/standby — évite les micro-mouvements au lever du jour.",
-          "humidity_max": "Au-dessus de cette humidité, l'automatisation est en pause (utile quand la pergola mouillée ne doit pas bouger).",
+          "humidity_max": "Au-dessus de cette humidité, et uniquement dans la fenêtre de séchage humide après une vraie pluie, les lames sont considérées mouillées et la pergola fermée le reste. Cela ne met plus l'automatisation en pause à lui seul.",
           "min_elevation": "En dessous de cette élévation solaire (aube/crépuscule), la boucle de contrôle et la calibration matinale restent inactives.",
           "rain_clear_delay": "Durée pendant laquelle le maintien pluie reste actif après que le capteur soit redevenu sec — évite qu'une averse interrompue une minute relance le suivi immédiatement. Mettez 0 si votre entité de pluie gère déjà cette temporisation.",
+          "dry_floor_delay": "Minutes après la dernière pluie pendant lesquelles les lames sont considérées mouillées même si le capteur de surface indique déjà sec. Le capteur est petit et exposé ; les lames retiennent l'eau et sèchent plus lentement. 0 = se fier uniquement au capteur.",
+          "humid_dry_delay": "Utilisé uniquement en l'absence de capteur d'humidité de surface lisible. Minutes après la dernière pluie pendant lesquelles une humidité supérieure au maximum signifie lames mouillées. 0 = ne jamais déduire l'humidité des lames de l'hygrométrie.",
           "presence_resume_delay": "Durée pendant laquelle la présence doit être revenue en continu avant que le suivi estival reprenne. Évite qu'un passage bref — ou un rebond de géolocalisation — rouvre une pergola garée fermée. Mettez 0 pour reprendre dès la première lecture de présence."
         }
       },
@@ -150,6 +156,7 @@
           "light_sensor_entity": "Capteur de luminosité extérieure",
           "humidity_entity": "Capteur d'humidité",
           "rain_entity": "Capteur de pluie",
+          "moisture_entity": "Capteur d'humidité de surface",
           "presence_entity": "Capteur de présence",
           "priority_lock_entity": "Capteur de verrouillage sécurité"
         },
@@ -157,8 +164,9 @@
           "cover_entity": "L'entité cover Home Assistant qui incline les lames de votre pergola.",
           "pv_power_entity": "Optionnel. Permet à la pergola de détecter les passages nuageux et d'arrêter de suivre le soleil.",
           "light_sensor_entity": "Optionnel. Alternative au capteur PV pour la détection ensoleillé/nuageux.",
-          "humidity_entity": "Optionnel. Met l'automatisation en pause quand l'humidité est trop élevée.",
+          "humidity_entity": "Optionnel. Substitut au capteur de surface — après la pluie, une forte humidité maintient la pergola fermée. L'air humide seul ne la bloque jamais.",
           "rain_entity": "Optionnel. N'importe quelle entité on/off qui signale la pluie. Tant qu'elle est à « on », l'intégration n'envoie plus aucune commande de mouvement — le boîtier de la pergola ferme les lames lui-même. Réglez la temporisation de sortie avec **Délai de fin de pluie** à l'étape suivante.",
+          "moisture_entity": "Optionnel. Capteur d'humidité de surface. Maintient la pergola fermée jusqu'à ce que les lames soient sèches, pour ne pas déverser d'eau à l'ouverture. Prioritaire sur l'humidité quand il est lisible.",
           "presence_entity": "Optionnel, mode été uniquement. Maison vide : la pergola se gare fermée à la prochaine fermeture par 0 % et le reste jusqu'au retour de la présence pendant le délai de reprise. Le mode hiver n'est pas affecté.",
           "priority_lock_entity": "Optionnel. Pour les boîtiers de pergola (Somfy io par exemple) qui exposent un verrou prioritaire. `temperature` et `security` ferment la pergola ; un verrou `rain` est ignoré au profit du « Capteur de pluie », qui réagit bien plus tôt."
         }
@@ -215,6 +223,8 @@
           "humidity_max": "Humidité maximum",
           "min_elevation": "Élévation solaire minimum",
           "rain_clear_delay": "Délai de fin de pluie",
+          "dry_floor_delay": "Temps de séchage minimum",
+          "humid_dry_delay": "Fenêtre de séchage humide",
           "presence_resume_delay": "Délai de reprise après retour"
         },
         "data_description": {
@@ -223,9 +233,11 @@
           "deadband": "Changement minimum requis pour déclencher un mouvement.",
           "cloudy_target": "Position utilisée quand il fait nuageux, en standby, ou hors de la fenêtre d'exposition. Plafonne aussi la montée estivale de l'après-midi (jamais au-delà des lames perpendiculaires).",
           "min_useful_percent": "En dessous de cette cible, passe en position standby.",
-          "humidity_max": "Au-dessus de cette humidité, l'automatisation est en pause.",
+          "humidity_max": "Au-dessus de cette humidité, et uniquement après une vraie pluie, les lames sont considérées mouillées et la pergola fermée le reste.",
           "min_elevation": "En dessous de cette élévation, la boucle de contrôle et la calibration matinale sont inactives.",
           "rain_clear_delay": "Durée pendant laquelle le maintien pluie reste actif après que le capteur soit redevenu sec. Mettez 0 si votre entité de pluie gère déjà cette temporisation.",
+          "dry_floor_delay": "Minutes après la pluie pendant lesquelles les lames restent considérées mouillées même si le capteur indique sec — les lames sèchent plus lentement. 0 = se fier au capteur seul.",
+          "humid_dry_delay": "Solution de repli sans capteur de surface : minutes après la pluie pendant lesquelles une humidité supérieure au maximum signifie lames mouillées. 0 = jamais.",
           "presence_resume_delay": "Durée pendant laquelle la présence doit être revenue en continu avant que le suivi estival reprenne. Évite qu'un passage bref — ou un rebond de géolocalisation — rouvre une pergola garée fermée. Mettez 0 pour reprendre dès la première lecture de présence."
         }
       },
@@ -292,6 +304,9 @@
       },
       "rain_hold": {
         "name": "Maintien pluie"
+      },
+      "blades_wet": {
+        "name": "Lames mouillées"
       },
       "presence_parked": {
         "name": "Fermée – Absence"

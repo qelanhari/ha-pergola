@@ -15,7 +15,9 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
+    CONF_HUMIDITY_ENTITY,
     CONF_LIGHT_SENSOR_ENTITY,
+    CONF_MOISTURE_ENTITY,
     CONF_PRESENCE_ENTITY,
     CONF_PV_POWER_ENTITY,
     CONF_RAIN_ENTITY,
@@ -46,6 +48,15 @@ async def async_setup_entry(
 
     if entry_value(entry, CONF_RAIN_ENTITY):
         entities.append(PergolaRainHoldSensor(coordinator, entry))
+
+    # Any of the three signals is enough to make the wet state meaningful.
+    has_wet_sensor = (
+        entry_value(entry, CONF_MOISTURE_ENTITY)
+        or entry_value(entry, CONF_RAIN_ENTITY)
+        or entry_value(entry, CONF_HUMIDITY_ENTITY)
+    )
+    if has_wet_sensor:
+        entities.append(PergolaBladesWetSensor(coordinator, entry))
 
     if entry_value(entry, CONF_PRESENCE_ENTITY):
         entities.append(PergolaPresenceParkedSensor(coordinator, entry))
@@ -127,6 +138,28 @@ class PergolaRainHoldSensor(PergolaBaseBinarySensor):
         return self.coordinator.rain_hold
 
 
+class PergolaBladesWetSensor(PergolaBaseBinarySensor):
+    """On while the blade channels are assumed to hold water.
+
+    Not the same as the rain hold: this outlives the shower by hours (on
+    the reference install, 1.5 to 8 h past the rain sensor going dry) and
+    is what keeps a *closed* pergola closed so opening doesn't tip the
+    channels onto anyone. It never blocks a close, a hold, or a pergola
+    that is already open — so seeing this on with the pergola tracking
+    normally is correct, not a bug.
+    """
+
+    _attr_device_class = BinarySensorDeviceClass.MOISTURE
+    _attr_icon = "mdi:water-alert"
+
+    def __init__(self, coordinator: PergolaCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "blades_wet")
+
+    @property
+    def is_on(self) -> bool:
+        return self.coordinator.blades_wet
+
+
 class PergolaPresenceParkedSensor(PergolaBaseBinarySensor):
     """On while an empty house is holding the pergola closed.
 
@@ -146,7 +179,18 @@ class PergolaPresenceParkedSensor(PergolaBaseBinarySensor):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        return {"away": self.coordinator.presence_away}
+        """Live presence plus how long is left before tracking resumes.
+
+        The two together explain the in-between state: `away` False while
+        this sensor is still on means someone is home and the resume delay
+        hasn't elapsed yet — `resume_in_minutes` says how much is left. The
+        countdown runs even while humidity or rain is separately pausing
+        movement, so it is never waiting on the weather.
+        """
+        return {
+            "away": self.coordinator.presence_away,
+            "resume_in_minutes": self.coordinator.presence_resume_remaining,
+        }
 
 
 class PergolaMovementProblemSensor(PergolaBaseBinarySensor):

@@ -38,6 +38,9 @@ from .const import (
     CONF_MAX_OPENING_ANGLE,
     CONF_MIN_ELEVATION,
     CONF_MIN_USEFUL_PERCENT,
+    CONF_MOISTURE_ENTITY,
+    CONF_DRY_FLOOR_DELAY,
+    CONF_HUMID_DRY_DELAY,
     CONF_PRESENCE_ENTITY,
     CONF_PRESENCE_RESUME_DELAY,
     CONF_PRIORITY_LOCK_ENTITY,
@@ -72,6 +75,8 @@ from .const import (
     DEFAULT_MAX_OPENING_ANGLE,
     DEFAULT_MIN_ELEVATION,
     DEFAULT_MIN_USEFUL_PERCENT,
+    DEFAULT_DRY_FLOOR_DELAY,
+    DEFAULT_HUMID_DRY_DELAY,
     DEFAULT_PV_MAX_WATTS,
     DEFAULT_PV_OBSERVABLE_COS,
     DEFAULT_PV_PANEL_AZIMUTH,
@@ -86,6 +91,7 @@ from .const import (
     DEFAULT_SUMMER_BLADE_OFFSET,
     DEFAULT_SUN_AZ_HALF_WIDTH,
     DEFAULT_UPDATE_INTERVAL,
+    CLOSED_THRESHOLD,
     DOMAIN,
     entry_value,
     LOCK_CLOSING_ORIGINS,
@@ -159,6 +165,11 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # non-away, used for the resume delay. Both persisted.
         self._presence_parked: bool = False
         self._presence_on_since: datetime | None = None
+        # Which guard, if any, stopped the last cycle before it could command
+        # a position. Diagnostics only — a stable slug surfaced as an
+        # attribute on the final-target sensor, not the verbose `reason` log
+        # string built further down. "" = nothing blocking.
+        self._blocked_by: str = ""
         # Last moment the rain sensor was observed on (UTC). Persisted, so a
         # restart mid-shower resumes the remaining clear delay instead of
         # holding for a fresh full window. None = rain never seen.
@@ -237,6 +248,59 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return self._mode == MODE_SUMMER and self._presence_parked
 
     @property
+    def presence_resume_remaining(self) -> float | None:
+        """Minutes until a parked pergola resumes, or None.
+
+        None whenever there is nothing to wait for: not parked, nobody home
+        (the clock is reset), no present reading yet, or the delay already
+        elapsed.
+        """
+        if not self.presence_parked or self._presence_on_since is None:
+            return None
+        delay = self._cfg(
+            CONF_PRESENCE_RESUME_DELAY, DEFAULT_PRESENCE_RESUME_DELAY
+        )
+        seconds = (dt_util.utcnow() - self._presence_on_since).total_seconds()
+        return solar.presence_resume_remaining(seconds, float(delay))
+
+    @property
+    def blocked_by(self) -> str:
+        """Guard that stopped the last cycle, or "" — diagnostics only."""
+        return self._blocked_by
+
+    @property
+    def blades_wet(self) -> bool:
+        """True while opening would tip water out of the blade channels.
+
+        Consulted only to keep a *closed* pergola closed — see the wet gate
+        in `_async_update_data`. Never gates a close, a hold, or a pergola
+        that is already open.
+        """
+        seconds: float | None = None
+        if self._rain_last_on is not None:
+            seconds = (dt_util.utcnow() - self._rain_last_on).total_seconds()
+        return solar.blades_wet(
+            self._moisture_on(),
+            seconds,
+            self._get_optional_float(self._entity(CONF_HUMIDITY_ENTITY)),
+            float(self._cfg(CONF_HUMIDITY_MAX, DEFAULT_HUMIDITY_MAX)),
+            float(self._cfg(CONF_DRY_FLOOR_DELAY, DEFAULT_DRY_FLOOR_DELAY)),
+            float(self._cfg(CONF_HUMID_DRY_DELAY, DEFAULT_HUMID_DRY_DELAY)),
+        )
+
+    def _claim_block(self, slug: str) -> None:
+        """Record why this cycle isn't commanding a position. First claim wins.
+
+        Cleared at the top of every cycle, so on the early-return guards
+        this is a plain assignment. It matters only where two reasons
+        overlap: a pergola parked for absence and already sitting inside the
+        deadband should report `away`, the reason a human cares about, not
+        the mechanical `deadband` that follows from it.
+        """
+        if not self._blocked_by:
+            self._blocked_by = slug
+
+    @property
     def lock_origin(self) -> str:
         """Lock the controller reports, or "" — for diagnostics on entities."""
         return self._lock_origin()
@@ -268,41 +332,62 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             state.state == STATE_ON, age, float(delay)
         )
 
-    def _note_presence(self) -> bool:
+    async def _note_presence(self) -> bool:
         """Track how long presence has been back; unlatch when long enough.
 
         Returns True if the pergola is currently parked closed for absence.
-        Called once per control cycle, before any target is computed.
+        Called once per control cycle, deliberately ahead of every guard
+        that can suppress movement — see the call site in
+        `_async_update_data` for why, and why `_first_run` is the one
+        exception.
+
+        Persists on its own when it changes something. The cycle's normal
+        save at the end of `_async_update_data` is unreachable from most
+        guards, so without this an unlatch decided during high humidity
+        would be lost on the next restart.
         """
-        if not self._entity(CONF_PRESENCE_ENTITY):
+        entity_id = self._entity(CONF_PRESENCE_ENTITY)
+        if not entity_id:
             return False
 
-        if self.presence_away:
+        before = (self._presence_parked, self._presence_on_since)
+
+        if solar.presence_is_away(self._get_state(entity_id)):
             self._presence_on_since = None
-            return self.presence_parked
+        else:
+            # Present — including an unknown/unavailable source, which counts
+            # as present everywhere else too (the fail-safe that stops a
+            # broken tracker from parking the pergola). Holding the clock on
+            # a missing reading instead would be the worse failure: a deleted
+            # presence entity would keep the pergola shut for good. The boot
+            # window, where the entity genuinely hasn't loaded yet, is
+            # handled by running below the `_first_run` guard.
+            #
+            # Start the clock on the first cycle that sees them back.
+            if self._presence_on_since is None:
+                self._presence_on_since = dt_util.utcnow()
 
-        # Present. Start the clock on the first cycle that sees them back.
-        if self._presence_on_since is None:
-            self._presence_on_since = dt_util.utcnow()
+            if self._presence_parked:
+                delay = self._cfg(
+                    CONF_PRESENCE_RESUME_DELAY, DEFAULT_PRESENCE_RESUME_DELAY
+                )
+                seconds = (
+                    dt_util.utcnow() - self._presence_on_since
+                ).total_seconds()
+                if solar.presence_resume_ready(seconds, float(delay)):
+                    self._presence_parked = False
+                    _LOGGER.info(
+                        "Pergola: presence back for %d min — resuming tracking",
+                        int(seconds / 60),
+                    )
+                else:
+                    _LOGGER.debug(
+                        "Presence back %ds of %d min required before resuming",
+                        int(seconds), int(delay),
+                    )
 
-        if self._presence_parked:
-            delay = self._cfg(
-                CONF_PRESENCE_RESUME_DELAY, DEFAULT_PRESENCE_RESUME_DELAY
-            )
-            seconds = (
-                dt_util.utcnow() - self._presence_on_since
-            ).total_seconds()
-            if solar.presence_resume_ready(seconds, float(delay)):
-                self._presence_parked = False
-                _LOGGER.info(
-                    "Pergola: presence back for %d min — resuming tracking",
-                    int(seconds / 60),
-                )
-            else:
-                _LOGGER.debug(
-                    "Presence back %ds of %d min required before resuming",
-                    int(seconds), int(delay),
-                )
+        if (self._presence_parked, self._presence_on_since) != before:
+            await self._save_state()
         return self.presence_parked
 
     def _lock_origin(self) -> str:
@@ -360,6 +445,39 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return default
         return state.state
 
+    def _get_optional_float(self, entity_id: str | None) -> float | None:
+        """Like `_get_float`, but None instead of 0.0 when unreadable.
+
+        `_get_float` collapses unknown/unavailable to 0.0, which is the
+        right fail-open for a threshold like humidity-blocks-movement. For
+        the wet predicate it would be a lie in the dangerous direction: a
+        dead humidity sensor would read bone dry.
+        """
+        if not entity_id:
+            return None
+        state = self.hass.states.get(entity_id)
+        if state is None or state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+            return None
+        try:
+            return float(state.state)
+        except (ValueError, TypeError):
+            return None
+
+    def _moisture_on(self) -> bool | None:
+        """Tri-state read of the wetness pad: on / off / no reading.
+
+        None (unconfigured, unknown, unavailable) is not the same as off —
+        `solar.blades_wet` treats a readable dry pad as authoritative but
+        falls back to humidity when there is no reading at all.
+        """
+        entity_id = self._entity(CONF_MOISTURE_ENTITY)
+        if not entity_id:
+            return None
+        state = self.hass.states.get(entity_id)
+        if state is None or state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+            return None
+        return state.state == STATE_ON
+
     def _get_cover_tilt(self) -> float:
         cover_id = self._entity(CONF_COVER_ENTITY)
         if not cover_id:
@@ -399,6 +517,14 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
 
         # Rain hold: react immediately instead of waiting for the next tick
+        moisture_entity = self._entity(CONF_MOISTURE_ENTITY)
+        if moisture_entity:
+            self._unsub_listeners.append(
+                async_track_state_change_event(
+                    self.hass, moisture_entity, self._on_moisture_change
+                )
+            )
+
         rain_entity = self._entity(CONF_RAIN_ENTITY)
         if rain_entity:
             self._unsub_listeners.append(
@@ -627,13 +753,32 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Main control loop — replaces the v3 bioclimat automation."""
+        self._blocked_by = ""
+
         if self._first_run:
             self._first_run = False
             _LOGGER.debug("First refresh: read-only, skipping movements")
+            self._claim_block("startup")
             return self._build_data()
+
+        # Presence bookkeeping runs BEFORE every guard below, deliberately.
+        # It commands nothing — it only advances the resume clock and clears
+        # the absence latch — so weather, darkness and Manual mode have no
+        # business gating it. Sitting below the humidity guard is exactly
+        # what once left the pergola parked "for an empty house" for a day
+        # and a half after everyone got home: humidity never dropped under
+        # 80%, so the cycle never reached this line and the resume clock
+        # never even started. Do not move a guard above it.
+        #
+        # It stays *below* `_first_run` on purpose, though: at boot the
+        # presence entity often hasn't loaded, and an unreadable source
+        # counts as present — which would stamp a false arrival and now
+        # persist it. One cycle later the entity is there.
+        parked = await self._note_presence()
 
         if self._mode == MODE_MANUAL:
             _LOGGER.debug("Skip: mode is Manual")
+            self._claim_block("manual")
             return self._build_data()
 
         azim = self._get_float(self._entity(CONF_SUN_AZIMUTH_ENTITY))
@@ -650,23 +795,20 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         min_elev = self._cfg(CONF_MIN_ELEVATION, DEFAULT_MIN_ELEVATION)
         if elev <= min_elev:
             _LOGGER.debug("Skip: elevation %.1f° ≤ min %.1f°", elev, min_elev)
+            self._claim_block("low_sun")
             return self._build_data()
 
-        # Check humidity block
-        humidity_entity = self._entity(CONF_HUMIDITY_ENTITY)
-        if humidity_entity:
-            humidity = self._get_float(humidity_entity)
-            humidity_max = self._cfg(CONF_HUMIDITY_MAX, DEFAULT_HUMIDITY_MAX)
-            if humidity >= humidity_max:
-                _LOGGER.debug(
-                    "Skip: humidity %.0f%% ≥ max %.0f%%", humidity, humidity_max
-                )
-                return self._build_data()
+        # No standalone humidity guard: humidity blocking ALL movement is
+        # what once froze the pergola for a day on muggy-but-dry air, and
+        # closing wet blades was never the hazard anyway. `humidity_max` now
+        # feeds `blades_wet` instead, which only ever keeps a *closed*
+        # pergola closed — see the wet gate further down.
 
         # Rain hold — issue nothing at all. The control unit already closed
         # the pergola on its own rain signal and would refuse our commands.
         if self._note_rain_state():
             _LOGGER.debug("Skip: rain hold active")
+            self._claim_block("rain")
             # Persist the refreshed timestamp: this path returns before the
             # cycle's normal save, so a long shower would otherwise leave
             # `rain_last_on` stuck at the moment it started raining.
@@ -680,6 +822,11 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # already ended, and holding it ~16 min past the rain sensor drying).
         lock_origin = self._lock_origin()
         if lock_origin in LOCK_CLOSING_ORIGINS:
+            # Claimed before the close, not after: close-and-verify pushes
+            # `_build_data()` through `async_set_updated_data` while it waits,
+            # so a later claim would publish an empty reason for the whole
+            # 45 s verify window.
+            self._claim_block("safety_lock")
             cover_id = self._entity(CONF_COVER_ENTITY)
             # Idempotent: the loop runs every few minutes, so only command a
             # close if we aren't already closed.
@@ -698,12 +845,11 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "Ignoring %s lock — rain sensor is the authority", lock_origin
             )
 
-        # Presence. An empty house doesn't stop the pergola immediately — it
-        # keeps tracking until the algorithm's next close-through-0%, then
-        # parks there (see the latch further down). Once parked it stays shut
-        # across days until presence has been back for the resume delay.
-        parked = self._note_presence()
-
+        # `parked` was resolved at the top of the cycle. An empty house
+        # doesn't stop the pergola immediately — it keeps tracking until the
+        # algorithm's next close-through-0%, then parks there (see the latch
+        # further down).
+        #
         # Nothing blocks us any more — pick up a calibration that rain, a
         # safety lock or an empty house deferred. Without this the elevation
         # listener would never fire again today and the pergola would stay
@@ -717,6 +863,7 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._calibration_deferred = False
             _LOGGER.info("Pergola: retrying deferred morning calibration")
             self.hass.async_create_task(self._async_calibrate())
+            self._claim_block("calibrating")
             return self._build_data()
 
         # Solar geometry
@@ -830,6 +977,7 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if parked:
             final = 0.0
             reason = "nobody home → parked closed"
+            self._claim_block("parked_away")
 
         final = solar.quantize(final, step)
         self._final_target = final
@@ -845,8 +993,36 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         # Movement gating
         deadband = self._cfg(CONF_DEADBAND, DEFAULT_DEADBAND)
+
+        # Wet gate: never open a *closed* pergola while the channels still
+        # hold water — the blades tip it onto whoever is underneath.
+        # Deliberately scoped to the closed state: 0% is what rain leaves
+        # behind, so any position above it means something already opened
+        # the pergola and already drained the channels. That scoping is also
+        # what lets a manual remote command resume tracking instead of the
+        # integration fighting it back shut.
+        #
+        # Placed above the descent block on purpose: a blocked open must not
+        # clear `_descent_calibrated`, or the next real descent would skip
+        # its recalibration through 0%. Nothing is commanded, so
+        # `_last_known_position` stays valid for tomorrow's drift check.
+        if (
+            current_pos < CLOSED_THRESHOLD
+            and final > current_pos
+            and self.blades_wet
+        ):
+            _LOGGER.info(
+                "Wet blades: staying closed instead of opening to %d%%",
+                int(final),
+            )
+            self._claim_block("wet_blades")
+            return self._build_data()
+
         delta = abs(final - current_pos)
         if delta <= deadband:
+            # Deliberately claims nothing: already being where we want to be
+            # is the normal resting state, and reporting it would drown the
+            # signal in an attribute that reads "blocked" nearly always.
             _LOGGER.debug(
                 "No move: delta %.0f%% ≤ deadband %d%%", delta, deadband
             )
@@ -854,12 +1030,14 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         if not self._pergola_ready:
             _LOGGER.debug("No move: pergola not ready (awaiting calibration)")
+            self._claim_block("not_ready")
             return self._build_data()
 
         # Descent calibration logic
         cover_id = self._entity(CONF_COVER_ENTITY)
         if not cover_id:
             _LOGGER.debug("No move: no cover entity configured")
+            self._claim_block("no_cover")
             return self._build_data()
 
         if final > current_pos + step:
@@ -871,6 +1049,9 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "Descent %d%% → %d%% requires recalibration",
                 int(current_pos), int(final),
             )
+            # Same reason as the safety-lock claim above: the recalibration
+            # publishes mid-cycle. Cleared again below if it succeeds.
+            self._claim_block("recalibration_failed")
             success = await self._async_recalibrate_descent(cover_id)
             if not success:
                 _LOGGER.warning(
@@ -878,6 +1059,23 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 )
                 return self._build_data()
             _LOGGER.info("Descent recalibration OK")
+            if self._blocked_by == "recalibration_failed":
+                self._blocked_by = ""
+
+            # We are at 0% right now, which is exactly the state the wet
+            # gate above protects — it just couldn't see it, because it read
+            # the pre-descent position. Re-check here rather than reopening
+            # a pergola that has water in the channels. Same shape as the
+            # absence latch a few lines down.
+            if self.blades_wet:
+                _LOGGER.info(
+                    "Wet blades at the descent through 0%% — staying closed "
+                    "instead of moving to %d%%", int(final),
+                )
+                self._final_target = 0.0
+                self._claim_block("wet_blades")
+                await self._save_state()
+                return self._build_data()
 
             # This close IS the parking moment when nobody's home. In summer
             # the big descent is the midday phase A→B flip; we've just passed
@@ -891,6 +1089,7 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "Pergola: nobody home at the descent through 0%% — "
                     "parking closed instead of moving to %d%%", int(final),
                 )
+                self._claim_block("parked_away")
                 await self._save_state()
                 return self._build_data()
 
@@ -1044,6 +1243,24 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         threshold = self._cfg(CONF_MIN_ELEVATION, DEFAULT_MIN_ELEVATION)
         if elev > threshold and not self._pergola_ready and not self._calibrating:
             self.hass.async_create_task(self._async_calibrate())
+
+    @callback
+    def _on_moisture_change(self, event: Event) -> None:
+        """Push the wet sensor and re-evaluate as soon as the pad dries.
+
+        No stamping: the pad fires on dew as well as rain, and dew must not
+        start a drying floor (that clock belongs to the rain sensor). The
+        refresh is what matters — the pad going dry is the moment a pergola
+        held closed for wet blades may open, and waiting up to a full
+        update_interval for that would cost shade for no reason.
+        """
+        if event.data.get("new_state") is None:
+            return
+        self.async_update_listeners()
+        # Entity being added at startup, not a transition — see _on_rain_change.
+        if event.data.get("old_state") is None:
+            return
+        self.hass.async_create_task(self.async_request_refresh())
 
     @callback
     def _on_rain_change(self, event: Event) -> None:
@@ -1237,6 +1454,9 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "mode": self._mode,
             "movement_ok": self.movement_ok,
             "rain_hold": self.rain_hold,
+            "blades_wet": self.blades_wet,
             "lock_origin": self._lock_origin(),
             "presence_parked": self.presence_parked,
+            "presence_resume_remaining": self.presence_resume_remaining,
+            "blocked_by": self._blocked_by,
         }

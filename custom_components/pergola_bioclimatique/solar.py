@@ -258,6 +258,55 @@ def rain_hold_active(
     return seconds_since_last_on < clear_delay_minutes * 60
 
 
+def blades_wet(
+    moisture_on: bool | None,
+    seconds_since_rain: float | None,
+    humidity: float | None,
+    humidity_max: float,
+    dry_floor_minutes: float,
+    humid_dry_minutes: float,
+) -> bool:
+    """True while the blade channels should be assumed to hold rainwater.
+
+    Only ever consulted to block opening a *closed* pergola. Closing or
+    holding wet blades is safe — the water stays in the channels — and once
+    they are open the channels have already drained, so the caller must not
+    gate anything else on this.
+
+    ``moisture_on`` is tri-state: True/False from a readable wetness pad,
+    None when no pad is configured or it reads unavailable. A readable pad
+    wins in *both* directions past the drying floor: it is the only signal
+    that actually measures surface water, and letting humidity overrule a
+    dry pad re-creates the day-long lockup this replaces (observed on the
+    reference install: 83-90% RH for ten hours with the last rain a day
+    old). Humidity is the pad's stand-in, not its supervisor.
+
+    ``seconds_since_rain`` is measured from the persisted last-seen-on
+    stamp of the rain sensor, exactly as in ``rain_hold_active``, so it
+    survives a restart and runs from when the shower *ended*. None means
+    rain has never been seen, which makes both time terms false: humid air
+    with no rain on record never holds the pergola shut.
+    """
+    if moisture_on:
+        return True
+    if seconds_since_rain is None:
+        return False
+    if dry_floor_minutes > 0 and seconds_since_rain < dry_floor_minutes * 60:
+        # The pad is small and exposed; the channels pool water and dry
+        # slower. This floor covers the gap, and a pad stuck off.
+        return True
+    if moisture_on is False:
+        return False
+    # No pad reading at all — fall back to humidity, but only as evidence
+    # about water that actually fell.
+    return (
+        humidity is not None
+        and humidity >= humidity_max
+        and humid_dry_minutes > 0
+        and seconds_since_rain < humid_dry_minutes * 60
+    )
+
+
 def presence_is_away(state: str) -> bool:
     """True only when the entity positively reports nobody home.
 
@@ -285,6 +334,23 @@ def presence_resume_ready(
     if seconds_present is None:
         return False
     return seconds_present >= resume_delay_minutes * 60
+
+
+def presence_resume_remaining(
+    seconds_present: float | None, resume_delay_minutes: float
+) -> float | None:
+    """Minutes left before a parked pergola resumes tracking.
+
+    ``None`` only when there is no clock at all — the source reports away, so
+    nothing has started. Never negative: this reads ``0.0`` from the exact
+    instant ``presence_resume_ready`` flips to True, so the two helpers can't
+    disagree at the boundary. UI readout only; ``presence_resume_ready``
+    stays the authority on the decision.
+    """
+    if seconds_present is None:
+        return None
+    remaining = resume_delay_minutes * 60 - seconds_present
+    return round(max(0.0, remaining) / 60, 1)
 
 
 def smooth_pv(raw: float, previous: float, alpha: float) -> float:

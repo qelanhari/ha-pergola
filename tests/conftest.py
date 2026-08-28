@@ -57,7 +57,9 @@ if _ha_plugin_available():
             AZIMUTH,
             COVER,
             ELEVATION,
+            HUMIDITY,
             LOCK,
+            MOISTURE,
             PRESENCE,
             RAIN,
             entry_data,
@@ -78,6 +80,8 @@ if _ha_plugin_available():
             presence: str = "on",
             elevation: str = "50",
             azimuth: str = "180",
+            humidity: str = "50",
+            moisture: str = "off",
             mode: str = MODE_SUMMER,
             ready: bool = True,
             **config,
@@ -88,6 +92,8 @@ if _ha_plugin_available():
             hass.states.async_set(RAIN, rain)
             hass.states.async_set(LOCK, lock)
             hass.states.async_set(PRESENCE, presence)
+            hass.states.async_set(HUMIDITY, humidity)
+            hass.states.async_set(MOISTURE, moisture)
             await hass.async_block_till_done()
 
             entry = MockConfigEntry(
@@ -127,6 +133,7 @@ _DEFAULT_CONFIG: dict = {
     "light_sensor_entity": "sensor.outdoor_lux",
     "humidity_entity": "sensor.humidity",
     "rain_entity": "binary_sensor.rain",
+    "moisture_entity": "binary_sensor.moisture_pad",
     "presence_entity": "input_boolean.presence",
     "priority_lock_entity": "sensor.lock_originator",
     # Step 2 — geometry (face_azimuth=130 drives sun_az_min/max defaults)
@@ -148,6 +155,8 @@ _DEFAULT_CONFIG: dict = {
     "humidity_max": 80,
     "min_elevation": 20,
     "rain_clear_delay": 10,
+    "dry_floor_delay": 60,
+    "humid_dry_delay": 480,
     "presence_resume_delay": 30,
     # Step 4 — cloud detection (pv_panel_azimuth defaults to face_azimuth)
     "pv_max_watts": 3000,
@@ -183,6 +192,7 @@ def minimal_config() -> dict:
         "light_sensor_entity",
         "humidity_entity",
         "rain_entity",
+        "moisture_entity",
         "presence_entity",
         "priority_lock_entity",
         "priority_lock_timer_entity",

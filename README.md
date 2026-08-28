@@ -1,6 +1,6 @@
 # Pergola Bioclimatique — Home Assistant Custom Integration
 
-Automatic control of bioclimatic pergola slats based on solar position. Tilts the blades to track the sun in winter (maximize sunlight) or block it in summer (maximize shade), with optional cloud detection, humidity blocking, safety locks, and daily mechanical calibration.
+Automatic control of bioclimatic pergola slats based on solar position. Tilts the blades to track the sun in winter (maximize sunlight) or block it in summer (maximize shade), with optional cloud detection, wet-blade protection, safety locks, and daily mechanical calibration.
 
 A single self-contained device — no helpers, no manual automations, no YAML.
 
@@ -24,9 +24,9 @@ You don't need to know anything about blade geometry, profile angles, or solar t
 
 The setup wizard has 3 mandatory steps (4 if you wire up cloud detection). All advanced knobs are hidden behind a **Show advanced settings** checkbox — leave it unticked unless you have a specific reason to tune.
 
-1. **Pick the pergola and its sensors.** Choose your cover entity and the Sun integration sensors (auto-detected). PV/light/humidity/safety-lock sensors are optional.
+1. **Pick the pergola and its sensors.** Choose your cover entity and the Sun integration sensors (auto-detected). PV/light/humidity/rain/wetness/safety-lock sensors are optional.
 2. **Pergola model and facing direction.** Pick your pergola model from the dropdown if it's listed (the manufacturer's published specs get filled in automatically); otherwise pick *Custom / Other*. Then enter the compass bearing the pergola faces.
-3. **Operation.** How often to run, default standby position, humidity limit. Defaults are fine.
+3. **Operation.** How often to run, default standby position, drying delays. Defaults are fine.
 4. **Cloud detection** *(only if you picked a PV or light sensor)*. Enter your inverter's nameplate peak power. Defaults are fine for the rest.
 
 That's it. The pergola will calibrate on the next sunny morning and start tracking the sun.
@@ -61,7 +61,8 @@ You can configure the integration with just the cover and sun sensors. Adding th
 
 - **PV power sensor** — Detects when it's cloudy. When the sky goes overcast, the pergola moves to its standby position instead of chasing a sun that isn't there. Removes pointless movements on bad-weather days.
 - **Outdoor light sensor (lux)** — Same purpose as PV power, but using a luminosity reading. Use whichever you have; both work together if you have both.
-- **Humidity sensor** — Pauses the automation when humidity is too high. Useful for protecting motors during storms or heavy condensation.
+- **Humidity sensor** — Stands in for a wetness sensor when you don't have one: after real rain, humidity above `humidity_max` keeps a closed pergola closed. Humid air on its own, with no rain on record, never holds it — that's the difference between wet blades and muggy weather.
+- **Wetness sensor** — A moisture/leak pad mounted where water collects. This is the one signal that actually measures water *on* the pergola, and it's what decides whether opening is safe: the blade channels hold rainwater, so opening a closed pergola tips it onto whoever is underneath. A readable pad is trusted in both directions — when it says dry, the pergola opens even if the air is still humid. Expect it to stay on for hours after the rain stops (1.5–8 h on the reference install); that lag *is* the drying time.
 - **Rain sensor** — Any on/off entity that reports rain: a rain contact wired to a smart input, a weather binary sensor, or a helper you debounce yourself. While it's on the integration issues **no movement commands at all** — your pergola's own controller has already closed the blades on its rain signal and would refuse them anyway. Release is delayed by `rain_clear_delay` (default 10 min, measured from the last moment rain was seen) so a shower that flickers dry for a minute doesn't resume tracking immediately; set it to `0` if your entity already debounces itself.
 - **Presence sensor** — *Summer mode only.* Any entity reporting `home`/`not_home` or `on`/`off`. When nobody's home the pergola doesn't stop dead — that would cost an extra close/open pair every time you step out. It keeps tracking until the algorithm's **next natural close through 0%**, parks there, and stays shut across days. Tracking resumes once presence has been continuously back for `presence_resume_delay`. An unknown or unavailable source counts as present, so a broken tracker never parks the pergola.
 - **Safety lock sensor** — For controllers (e.g. Somfy io) that expose a *priority lock* originator, reporting exactly `rain`, `temperature` or `security`. **`temperature` and `security` close the pergola** — hardware-protection alarms no rain sensor can see. A `rain` origin is **ignored**: the rain sensor above is the authority, and this value typically lags it by many minutes and can stick, so honouring it risks freezing the pergola. Any reported lock is still used to recognise a command the controller refused, so a refusal isn't mistaken for a mechanical fault.
@@ -83,11 +84,12 @@ display name at creation time, so yours may carry a prefix (e.g.
 | `binary_sensor.pergola_calibrated_today` | Whether today's calibration has already happened. |
 | `binary_sensor.pergola_sunny` | Live sunny/cloudy state (only if PV/light sensor configured). |
 | `binary_sensor.pergola_rain_hold` | Lit while rain is suppressing all movement (only if a rain sensor is configured). |
-| `binary_sensor.pergola_closed_away` | "Closed – Away": lit while an empty house is holding the pergola shut (only if a presence sensor is configured). Its `away` attribute shows the live presence reading — the two differ during the resume delay. |
+| `binary_sensor.pergola_closed_away` | "Closed – Away": lit while an empty house is holding the pergola shut (only if a presence sensor is configured). Its `away` attribute shows the live presence reading — the two differ during the resume delay, and `resume_in_minutes` then counts that delay down. `resume_in_minutes` is `-` while nobody is home, because the clock isn't running. |
 | `binary_sensor.pergola_movement_problem` | Lit when a recent movement failed to reach its target — check for mechanical blockage. A command the controller *refused* does not light it; its `lock_origin` attribute names any lock currently reported. |
 | `sensor.pergola_profile_angle` | The current sun profile angle relative to the pergola face (degrees). Useful for calibration. |
 | `sensor.pergola_solar_target` | The position the geometry says is optimal (%). |
-| `sensor.pergola_final_target` | The position actually commanded after all overrides (%). |
+| `sensor.pergola_final_target` | The position actually commanded after all overrides (%). Its `blocked_by` attribute names the override currently suppressing tracking — the slugs are listed with the priority order below — or `-` when nothing is. |
+| `binary_sensor.pergola_blades_wet` | Lit while the blade channels are assumed to hold water, so a closed pergola stays closed (only if a wetness, rain or humidity sensor is configured). Not the same as the rain hold: this outlives the shower by hours. Seeing it on while the pergola tracks normally is correct — it only ever blocks opening from fully closed. |
 
 ### Modes
 
@@ -101,7 +103,11 @@ Switch modes at any time via the **Mode** select. Switching to **Manuel** stops 
 
 **The "Ready" sensor never turns on.** The morning calibration only runs once the sun rises above the configured minimum elevation (default 20°). Check that your sun elevation sensor is reporting a value and that the sun is actually that high — at higher latitudes in winter, it may not be. You can also press **Recalibrate** to force it.
 
-**The pergola doesn't move at all.** Check that **Ready** is on, **Mode** isn't set to Manuel, `binary_sensor.pergola_rain_hold` is off, and humidity isn't over the threshold (default 80%). If a safety lock is active, that takes priority — look at the lock entity's state.
+**The pergola doesn't move at all.** Look at the `blocked_by` attribute on `sensor.pergola_final_target` — it names the override in one word (`rain`, `wet_blades`, `low_sun`, `safety_lock`, `parked_away`, `not_ready`, `manual`, …). If it's `-`, nothing is blocking and the pergola is simply already within `deadband` of its target.
+
+**It stays closed after the rain, long after the rain hold cleared.** That's the wet gate: `binary_sensor.pergola_blades_wet` is on and `blocked_by` reads `wet_blades`. The blade channels hold water and dry far slower than a rain sensor goes dry — a couple of hours is normal, eight is possible. It releases within one tick of your wetness sensor going off. If you want it out of the way now, just open the pergola yourself: any position above 0% resumes normal tracking immediately.
+
+**The pergola stayed closed after I got home.** That's summer presence parking, and it's meant to outlive your arrival by `presence_resume_delay` (default 30 min) so a brief trip out doesn't re-open it. `binary_sensor.pergola_closed_away` on with `away: False` is that state; `resume_in_minutes` says how much is left. Note the pergola then needs a calibration cycle before it can track again, so `ready` stays off until the resume. If `resume_in_minutes` is `-` while you're home and the sensor is still on, you're on a version older than 1.23.0 — before that the countdown didn't start at all while humidity, rain, darkness or a safety lock was separately pausing movement, which could hold the pergola shut for days.
 
 **It stays held long after the rain stopped.** That's `rain_clear_delay` (default 10 min, counted from the last moment the sensor read `on`), plus up to one `update_interval` before the release is picked up. Lower it, or set it to `0` if your rain entity already applies its own delay.
 
@@ -172,16 +178,29 @@ Each tick (`update_interval`, default 5 min) the coordinator:
 1. Reads sun azimuth/elevation, optional PV/light/humidity/rain, safety-lock states.
 2. Computes a **profile angle** (sun's angle relative to the pergola face) and a **solar target** in % via `solar.py`.
 3. Applies overrides in priority order:
-   - **Rain hold** active → issue nothing at all (the pergola's own controller handles closing).
-   - **Safety lock** `temperature` / `security` → close and hold. A `rain` origin is ignored (the rain sensor above already decided).
-   - **Not-yet-calibrated** → don't move; wait for morning calibration.
-   - **Humidity over threshold** → pause.
+   - **Sun below `min_elevation`** → pause (`blocked_by: low_sun`).
+   - **Rain hold** active → issue nothing at all (the pergola's own controller handles closing) (`blocked_by: rain`).
+   - **Safety lock** `temperature` / `security` → close and hold (`blocked_by: safety_lock`). A `rain` origin is ignored (the rain sensor above already decided).
+   - **Parked for absence** (summer) → target 0% (`blocked_by: parked_away`). Latched at the previous close through 0%, not the moment everyone left.
+   - **Not-yet-calibrated** → don't move; wait for morning calibration (`blocked_by: not_ready`).
    - **Outside sun exposure window** (`sun_az_min` / `sun_az_max`) → fall back to `cloudy_target` (building itself shadows the pergola).
-   - **Parked for absence** (summer) → target 0%. Latched at the previous close through 0%, not the moment everyone left.
    - **Cloudy** → fall back to `cloudy_target`; in winter, hold the previously commanded position if higher.
    - **Solar target < min_useful_percent** → fall back to `cloudy_target` (twilight standby guard).
    - Otherwise → use the **solar target**.
-4. Quantizes by `step_size` and applies the `deadband` before issuing `cover.set_cover_tilt_position` (or `open_cover_tilt` / `close_cover_tilt` at the 0% / 100% extremes — preserves mechanical calibration).
+4. **Wet gate** — if the pergola is at 0% and the target is higher and the blades are wet, stay closed (`blocked_by: wet_blades`). This one is not a top-of-loop override: it sits at the movement decision, because it needs both the target and the current position.
+5. Quantizes by `step_size` and applies the `deadband` before issuing `cover.set_cover_tilt_position` (or `open_cover_tilt` / `close_cover_tilt` at the 0% / 100% extremes — preserves mechanical calibration).
+
+The remaining `blocked_by` slugs cover states that aren't overrides: `startup` (the
+read-only first cycle after a restart), `manual` (Mode is Manuel), `no_cover` (no cover
+entity configured) and `recalibration_failed` (a descent recalibration didn't verify).
+Being already within `deadband` of the target reports nothing — that's the normal
+resting state, not a block.
+
+**These gates suppress *movement* only.** Absence bookkeeping — the resume clock and the
+latch — runs on every tick regardless: at night, while the blades are wet, under a
+rain hold or a safety lock, and in Manual mode. Otherwise coming home during a humid
+spell would never start the countdown, and the pergola would stay parked "for an empty
+house" until the weather happened to clear (fixed in 1.23.0).
 
 State that must survive restarts (last calibration date, cloud hysteresis state, smoothed PV, last commanded position) is persisted to `Store` every cycle.
 
@@ -275,6 +294,53 @@ next tick. There is no separate watchdog task (removed in v1.21.0, along with th
 `priority_lock_timer_entity` field it depended on — that sensor proved unreliable
 and nothing reads it now).
 
+### Wet-blade protection
+
+The blade channels hold rainwater. Opening tilts them and tips it out, onto whoever is
+underneath — so the pergola must not open while the blades are wet. But *humid air* is
+not wet blades, and treating it as such is how earlier versions sat frozen for a whole
+day on a muggy afternoon.
+
+Wetness is decided like this:
+
+```
+wet = wetness pad reads ON                      (authoritative: real water, dew included)
+      OR rain within the last dry_floor_delay   (net for a pad that dries before the
+                                                 channels do — the pad is small and
+                                                 exposed, the channels pool water)
+      OR (pad unreadable AND humidity >= humidity_max
+          AND rain within humid_dry_delay)      (the pad's stand-in, nothing more)
+```
+
+Two properties matter. **A readable pad wins in both directions**: when it says dry, the
+pergola opens even if the air is still humid — otherwise a muggy post-rain day would hold
+it shut till evening. And **humid air with no rain on record never holds it**: the time
+terms are measured from when rain was last actually seen, so with no rain in the log they
+are simply false.
+
+The gate is then narrow on purpose:
+
+```
+pergola at 0%   +  target higher  +  wet   ->  stay closed
+pergola above 0%                            ->  track normally, wet or not
+any target at or below current position      ->  always allowed
+```
+
+**0% is the only position that counts as closed.** Anything above it means something has
+already opened the pergola and already drained the channels — so there is nothing left to
+protect, and tracking resumes. That is also what makes a manual command from the physical
+remote or the app stick: open it yourself and the integration picks up your position on
+the next tick instead of shutting it again.
+
+Closing is never gated, which keeps everything above it intact: the rain sensor still
+vetoes all movement while it's raining, and the controller's `temperature` / `security`
+freeze guard still closes and holds regardless of any of this.
+
+The one place the gate fires from a position above 0% is the summer phase A→B flip, whose
+descent closes *through* 0% and would otherwise reopen in the same cycle. The check runs
+again right after that descent — at that instant the pergola is at 0%, so it is the same
+rule, not an exception.
+
 ### Presence parking (summer)
 
 Configure `presence_entity` and, in summer mode, an empty house eventually holds
@@ -288,7 +354,9 @@ LEAVE 10:00 (summer, tracking)
                 → LATCH: stay at 0% instead of opening back up
   next days     stays shut; calibration is skipped, so nothing moves
 RETURN          tracking resumes once presence has been back
-                for presence_resume_delay (default 30 min)
+                for presence_resume_delay (default 30 min);
+                binary_sensor.pergola_closed_away shows
+                resume_in_minutes counting it down
 ```
 
 Parking happens at the **next close the algorithm was going to perform anyway**
@@ -303,6 +371,15 @@ before tracking can resume.
 The resume delay is one-directional — only coming back is debounced, since a
 brief return shouldn't re-open a parked pergola. Winter mode ignores presence
 completely.
+
+The resume clock is independent of everything that pauses movement, and of Manual
+mode: it runs from the moment presence actually came back, so returning at 22:00
+means the latch is already gone by sunrise and the morning calibration runs normally.
+Both the latch and the clock are persisted, so a restart mid-countdown neither
+restarts the wait nor resurrects a latch that had already cleared.
+
+If the blades are wet when the latch clears, the pergola calibrates (a close is always
+allowed) and then sits at 0% until they dry, reporting `blocked_by: wet_blades`.
 
 ### Parameter reference
 
@@ -329,9 +406,11 @@ completely.
 | `deadband` | 2% | 1–10 | Minimum change to trigger a movement. |
 | `cloudy_target` | 60% | 0–100 | Position when cloudy / in standby / outside sun-exposure window. Also caps the summer phase-B ramp (bounded by perpendicular blades — see Summer mode). |
 | `min_useful_percent` | 9% | 0–30 | Below this solar target, switch to cloudy_target (twilight guard). |
-| `humidity_max` | 80% | 50–100 | Above this humidity, automation is paused. |
+| `humidity_max` | 80% | 50–100 | Only used when no wetness sensor is readable: above this humidity, and only within `humid_dry_delay` of real rain, the blades count as wet and a closed pergola stays closed. It no longer pauses the automation on its own. |
 | `min_elevation` | 20° | 5–40 | Below this sun elevation, control loop and morning calibration stay idle. |
 | `rain_clear_delay` | 10 min | 0–60 | How long the rain hold stays on after `rain_entity` goes dry. `0` = trust the entity as-is. |
+| `dry_floor_delay` | 60 min | 0–240 | Minutes after rain during which the blades count as wet even if the wetness pad already reads dry — the channels dry slower than the pad. `0` = trust the pad alone. |
+| `humid_dry_delay` | 480 min | 0–720 | Fallback for installs with no wetness pad: minutes after rain during which humidity above `humidity_max` counts as wet blades. `0` = never infer wetness from humidity. |
 | `presence_resume_delay` | 30 min | 0–180 | How long presence must be continuously back before summer tracking resumes. `0` = resume on the first present reading. |
 
 #### Cloud detection (Step 4 → advanced; only if PV or light sensor configured)

@@ -9,7 +9,7 @@ import voluptuous as vol
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
-    OptionsFlowWithConfigEntry,
+    OptionsFlow,
 )
 from homeassistant.const import CONF_NAME
 from homeassistant.helpers.selector import (
@@ -816,10 +816,10 @@ class PergolaBioclimatiqueConfigFlow(ConfigFlow, domain=DOMAIN):
     def async_get_options_flow(
         config_entry: ConfigEntry,
     ) -> PergolaBioclimatiqueOptionsFlow:
-        return PergolaBioclimatiqueOptionsFlow(config_entry)
+        return PergolaBioclimatiqueOptionsFlow()
 
 
-class PergolaBioclimatiqueOptionsFlow(OptionsFlowWithConfigEntry):
+class PergolaBioclimatiqueOptionsFlow(OptionsFlow):
     """Handle options flow for reconfiguring parameters at runtime.
 
     Existing entries that already contain non-default values are opened
@@ -827,9 +827,19 @@ class PergolaBioclimatiqueOptionsFlow(OptionsFlowWithConfigEntry):
     is visible and editable instead of being silently re-defaulted.
     """
 
-    def __init__(self, config_entry: ConfigEntry) -> None:
-        super().__init__(config_entry)
-        self._options: dict[str, Any] = dict(config_entry.options)
+    def __init__(self) -> None:
+        self._pending: dict[str, Any] | None = None
+
+    @property
+    def _options(self) -> dict[str, Any]:
+        """Options accumulated so far, seeded from the entry on first access.
+
+        `self.config_entry` is injected by Home Assistant after construction,
+        so the seed cannot happen in `__init__`.
+        """
+        if self._pending is None:
+            self._pending = dict(self.config_entry.options)
+        return self._pending
 
     def _current(self) -> dict[str, Any]:
         """Merged data+options snapshot for default population."""

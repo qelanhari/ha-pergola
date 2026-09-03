@@ -137,8 +137,8 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     entry, CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL
                 )
             ),
+            config_entry=entry,
         )
-        self.config_entry = entry
         self._store = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._unsub_listeners: list[Any] = []
 

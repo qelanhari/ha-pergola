@@ -35,7 +35,7 @@ def _install_stubs_if_needed() -> None:
         "homeassistant.config_entries": {
             "ConfigEntry": object,
             "ConfigFlow": _ConfigFlowStub,
-            "OptionsFlowWithConfigEntry": _ConfigFlowStub,
+            "OptionsFlow": _ConfigFlowStub,
         },
         "homeassistant.const": {"CONF_NAME": "name"},
         "homeassistant.helpers": {},

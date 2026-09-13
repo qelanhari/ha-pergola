@@ -2,10 +2,11 @@
 
 An empty house doesn't stop the pergola on the spot — that would mean an
 extra close/open pair every time someone steps out. Instead it keeps
-tracking until the algorithm's *next natural close through 0%* (the morning
-calibration, or the descent the summer phase A→B flip forces), parks there,
-and stays shut across days until presence has been back for the resume
-delay. Winter mode is untouched.
+tracking until the algorithm's *next natural close through 0%* (the descent
+recalibration the summer phase A→B flip forces — the morning calibration no
+longer closes anything), parks there, and stays shut across days until
+presence has been back for the resume delay. A hand-opened parked pergola
+releases the latch at once. Winter mode is untouched.
 
 Run with the .venv-test interpreter; skipped when the HA test plugin is absent.
 """
@@ -114,6 +115,119 @@ class TestLatch:
         assert coordinator.final_target == 0.0
         # Already at 0% — the deadband means no command at all.
         assert not close and not set_tilt
+
+
+class TestManualOpenReleasesTheLatch:
+    """A parked pergola is at 0% by construction, so an open one was opened
+    by a person — and a person beats the automation.
+
+    The regression: v1.23.1 drove a hand-opened pergola back to 0% ten
+    minutes after the owners got home, because the 30 min resume debounce
+    still had the latch set and the parked branch never asked *why* the
+    cover was open.
+    """
+
+    async def test_manual_open_while_parked_resumes(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        close = async_mock_service(hass, "cover", "close_cover_tilt")
+        set_tilt = async_mock_service(hass, "cover", "set_cover_tilt_position")
+
+        # Home for 10 of the 30 required minutes, pergola opened by remote.
+        coordinator = await make_coordinator(tilt=69, presence="on")
+        coordinator._presence_parked = True
+        coordinator._presence_on_since = dt_util.utcnow() - timedelta(
+            minutes=10
+        )
+
+        await coordinator._async_update_data()
+
+        assert coordinator._presence_parked is False
+        assert not close, "must not fight the manual open"
+        assert len(set_tilt) == 1, "tracking resumed on the same tick"
+        assert coordinator.blocked_by != "parked_away"
+
+    async def test_manual_open_while_away_resumes_then_reparks(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        """Whoever opened it wins; the next natural close re-parks."""
+        calls = mock_working_cover(hass)
+
+        coordinator = await make_coordinator(tilt=69, presence="off")
+        coordinator._presence_parked = True
+
+        await coordinator._async_update_data()
+        assert coordinator._presence_parked is False
+        assert not calls["close_cover_tilt"]
+
+        # Phase-B sun → big descent → recalibration through 0% → park.
+        hass.states.async_set(
+            COVER, "open", {"current_tilt_position": 90}
+        )
+        hass.states.async_set("sensor.sun_elevation", "88")
+        await hass.async_block_till_done()
+        coordinator._descent_calibrated = False
+
+        await coordinator._async_update_data()
+
+        assert coordinator._presence_parked is True
+        assert len(calls["close_cover_tilt"]) == 1
+
+    async def test_manual_open_unlatch_survives_a_restart(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        async_mock_service(hass, "cover", "set_cover_tilt_position")
+        coordinator = await make_coordinator(tilt=69, presence="on")
+        coordinator._presence_parked = True
+
+        await coordinator._async_update_data()
+        assert coordinator._presence_parked is False
+
+        second = await make_coordinator(tilt=69, presence="on")
+        assert second._presence_parked is False
+
+    async def test_closed_pergola_stays_parked(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        """Below CLOSED_THRESHOLD nothing was opened — the latch holds."""
+        coordinator = await make_coordinator(tilt=1, presence="on")
+        coordinator._presence_parked = True
+
+        await coordinator._async_update_data()
+
+        assert coordinator._presence_parked is True
+        assert coordinator.blocked_by == "parked_away"
+
+    async def test_unavailable_cover_stays_parked(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        """An unreadable position reads 0% — fail-safe is to stay parked."""
+        coordinator = await make_coordinator(tilt=0, presence="on")
+        coordinator._presence_parked = True
+        hass.states.async_set(COVER, "unavailable", {})
+        await hass.async_block_till_done()
+
+        await coordinator._async_update_data()
+
+        assert coordinator._presence_parked is True
+
+    async def test_manual_open_retries_a_skipped_calibration(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        """Parked across midnight, then opened by hand: the calibration that
+        was skipped "because parked" must run now, so `ready` comes back."""
+        async_mock_service(hass, "cover", "set_cover_tilt_position")
+        coordinator = await make_coordinator(
+            tilt=69, presence="on", ready=False
+        )
+        coordinator._presence_parked = True
+        coordinator._calibration_deferred = True
+
+        await coordinator._async_update_data()
+        await hass.async_block_till_done()
+
+        assert coordinator._presence_parked is False
+        assert coordinator._pergola_ready is True
 
 
 class TestResume:
@@ -237,30 +351,66 @@ class TestCalibrationInteraction:
         assert coordinator._pergola_ready is False
         assert coordinator._calibration_deferred is True
 
-    async def test_calibration_before_parking_latches(
+    async def test_calibration_never_closes(
         self, hass: HomeAssistant, make_coordinator
     ) -> None:
-        """Not yet parked: calibration runs, and its close is what parks us.
-
-        This is what reconciles "calibration is a close phase" with "skip
-        calibration while away" — the first one after leaving does the
-        parking, and every later one is skipped by the test above.
+        """The dawn step unlocks without moving, even when the position is
+        not one the integration set — the first descent of the day zeroes
+        the mechanism anyway. So it can't be the parking moment either.
         """
+        calls = mock_working_cover(hass)
         coordinator = await make_coordinator(
             tilt=50, presence="off", ready=False
         )
-        # A cover that really closes, so close-and-verify succeeds.
-        mock_working_cover(hass)
-        # No last-known position → drift-skip can't apply, so calibration
-        # performs a real close. (The drift-skip branch never moves, so it
-        # correctly does not latch — see test_drift_skip_does_not_latch.)
         coordinator._last_known_position = None
 
         await coordinator._async_calibrate()
 
-        assert coordinator._presence_parked is True
+        assert not calls["close_cover_tilt"]
         assert coordinator._pergola_ready is True
+        assert coordinator._descent_calibrated is False
+        assert coordinator.calibrated_today is True
+        assert coordinator._presence_parked is False
 
+    async def test_dawn_opening_goes_straight_to_target(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        """Hand-opened to 69% the evening before, first target above it:
+        no close, just the opening."""
+        calls = mock_working_cover(hass)
+        coordinator = await make_coordinator(
+            tilt=69, presence="on", ready=False
+        )
+        coordinator._last_known_position = 0.0
+        # Phase-A sun, so the target is well above 69%.
+        hass.states.async_set("sensor.sun_elevation", "70")
+        await hass.async_block_till_done()
+
+        await coordinator._async_calibrate()
+        await hass.async_block_till_done()
+        await coordinator._async_update_data()
+
+        assert not calls["close_cover_tilt"]
+        moved = calls["set_cover_tilt_position"] + calls["open_cover_tilt"]
+        assert len(moved) == 1
+
+    async def test_dawn_descent_still_zeroes(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        """When the first move IS a descent the existing rule closes
+        through 0% first — the zero the dawn close used to provide."""
+        calls = mock_working_cover(hass)
+        coordinator = await make_coordinator(
+            tilt=90, presence="on", ready=False, elevation="88"
+        )
+        coordinator._last_known_position = 0.0
+
+        await coordinator._async_calibrate()
+        # The refresh the calibration requests runs the first cycle.
+        await hass.async_block_till_done()
+
+        assert len(calls["close_cover_tilt"]) == 1
+        assert coordinator._descent_calibrated is True
 
     async def test_drift_skip_does_not_latch(
         self, hass: HomeAssistant, make_coordinator

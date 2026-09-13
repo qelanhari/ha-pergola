@@ -80,8 +80,8 @@ display name at creation time, so yours may carry a prefix (e.g.
 | `select.pergola_mode` | Switch between **Hiver** (winter, follow the sun), **Été** (summer, block the sun), and **Manuel** (automation off). |
 | `button.pergola_recalibrate` | Force a full close-and-verify calibration cycle. Use after a power outage or if the cover drifted. |
 | `button.pergola_refresh_target` | Trigger an immediate control loop run. Handy when tweaking settings. |
-| `binary_sensor.pergola_ready` | Lit once the morning calibration has run. The pergola won't move until this is on. |
-| `binary_sensor.pergola_calibrated_today` | Whether today's calibration has already happened. |
+| `binary_sensor.pergola_ready` | Lit once the morning calibration step has run (it no longer moves anything, see below). The pergola won't move until this is on. |
+| `binary_sensor.pergola_calibrated_today` | Whether today's calibration step has run. A close through 0% is still guaranteed before the day's first descent. |
 | `binary_sensor.pergola_sunny` | Live sunny/cloudy state (only if PV/light sensor configured). |
 | `binary_sensor.pergola_rain_hold` | Lit while rain is suppressing all movement (only if a rain sensor is configured). |
 | `binary_sensor.pergola_closed_away` | "Closed – Away": lit while an empty house is holding the pergola shut (only if a presence sensor is configured). Its `away` attribute shows the live presence reading — the two differ during the resume delay, and `resume_in_minutes` then counts that delay down. `resume_in_minutes` is `-` while nobody is home, because the clock isn't running. |
@@ -107,7 +107,7 @@ Switch modes at any time via the **Mode** select. Switching to **Manuel** stops 
 
 **It stays closed after the rain, long after the rain hold cleared.** That's the wet gate: `binary_sensor.pergola_blades_wet` is on and `blocked_by` reads `wet_blades`. The blade channels hold water and dry far slower than a rain sensor goes dry — a couple of hours is normal, eight is possible. It releases within one tick of your wetness sensor going off. If you want it out of the way now, just open the pergola yourself: any position above 0% resumes normal tracking immediately.
 
-**The pergola stayed closed after I got home.** That's summer presence parking, and it's meant to outlive your arrival by `presence_resume_delay` (default 30 min) so a brief trip out doesn't re-open it. `binary_sensor.pergola_closed_away` on with `away: False` is that state; `resume_in_minutes` says how much is left. Note the pergola then needs a calibration cycle before it can track again, so `ready` stays off until the resume. If `resume_in_minutes` is `-` while you're home and the sensor is still on, you're on a version older than 1.23.0 — before that the countdown didn't start at all while humidity, rain, darkness or a safety lock was separately pausing movement, which could hold the pergola shut for days.
+**The pergola stayed closed after I got home.** That's summer presence parking, and it's meant to outlive your arrival by `presence_resume_delay` (default 30 min) so a brief trip out doesn't re-open it. `binary_sensor.pergola_closed_away` on with `away: False` is that state; `resume_in_minutes` says how much is left. Don't want to wait? Open the pergola yourself: any position above 0% releases the latch on the next tick and tracking resumes — same rule as the wet gate. (Before 1.24.0 the integration drove a hand-opened parked pergola back shut until the delay had run out.) If `resume_in_minutes` is `-` while you're home and the sensor is still on, you're on a version older than 1.23.0 — before that the countdown didn't start at all while humidity, rain, darkness or a safety lock was separately pausing movement, which could hold the pergola shut for days.
 
 **It stays held long after the rain stopped.** That's `rain_clear_delay` (default 10 min, counted from the last moment the sensor read `on`), plus up to one `update_interval` before the release is picked up. Lower it, or set it to `0` if your rain entity already applies its own delay.
 
@@ -181,7 +181,7 @@ Each tick (`update_interval`, default 5 min) the coordinator:
    - **Sun below `min_elevation`** → pause (`blocked_by: low_sun`).
    - **Rain hold** active → issue nothing at all (the pergola's own controller handles closing) (`blocked_by: rain`).
    - **Safety lock** `temperature` / `security` → close and hold (`blocked_by: safety_lock`). A `rain` origin is ignored (the rain sensor above already decided).
-   - **Parked for absence** (summer) → target 0% (`blocked_by: parked_away`). Latched at the previous close through 0%, not the moment everyone left.
+   - **Parked for absence** (summer) → target 0% (`blocked_by: parked_away`). Latched at the previous close through 0%, not the moment everyone left. Released early by opening the pergola by hand.
    - **Not-yet-calibrated** → don't move; wait for morning calibration (`blocked_by: not_ready`).
    - **Outside sun exposure window** (`sun_az_min` / `sun_az_max`) → fall back to `cloudy_target` (building itself shadows the pergola).
    - **Cloudy** → fall back to `cloudy_target`; in winter, hold the previously commanded position if higher.
@@ -249,11 +249,11 @@ The PV "sunny" threshold is dynamic: `pv_threshold = max(0, cos(AoI)) × pv_max 
 
 ### Morning calibration
 
-When sun elevation crosses `min_elevation` and `ready` is False:
+When sun elevation crosses `min_elevation` and `ready` is False, the integration marks today as calibrated and unlocks — **without moving**. It logs whether the cover still sits at `last_known_position` (the last position the integration itself commanded) or was moved since (by remote, or by the controller's own rain close).
 
-1. Check the persisted `last_known_position` (the last position the integration successfully commanded yesterday).
-2. **Drift skip optimization**: if the current cover position is within `deadband` of `last_known_position`, no drift could have happened overnight — mark today as calibrated without moving. Saves wear on days the position would have been identical anyway.
-3. Otherwise, close fully, wait 45 s, verify position < 5%, mark calibrated.
+The mechanical zero the mechanism needs is provided by the **descent rule** instead: midnight clears the descent-calibrated flag, so the day's first descent closes through 0% before moving. Openings never needed a zero — the summer phase A ramp opens all morning without one — and the day's first move is almost always an opening. Until 1.24.0 the dawn step closed the pergola whenever it had been moved by hand the evening before, which is what a "morning calibration" looked like in practice: a pointless close-and-reopen.
+
+Rain, an already-parked pergola and a `temperature` / `security` lock still defer the step; the next unblocked cycle retries it. `button.pergola_recalibrate` still performs a real close-and-verify on demand.
 
 ### Rain handling and safety locks
 
@@ -357,16 +357,18 @@ RETURN          tracking resumes once presence has been back
                 for presence_resume_delay (default 30 min);
                 binary_sensor.pergola_closed_away shows
                 resume_in_minutes counting it down
+MANUAL OPEN     any time while parked: releases the latch on the
+                next tick, tracking resumes immediately
 ```
 
 Parking happens at the **next close the algorithm was going to perform anyway**
-— either that flip-driven descent or the morning calibration — so it never
-invents a movement. Leaving after the flip means the pergola tracks out the rest
-of the day and parks at the next morning's calibration instead.
+— the flip-driven descent recalibration — so it never invents a movement. Leaving
+after the flip means the pergola tracks out the rest of the day and the next
+morning too, and parks at that day's flip (the dawn step no longer closes).
 
-Once parked, morning calibration is skipped entirely and `ready` stays off. The
-trade-off: returning mid-day needs a calibration cycle (a real close-and-verify)
-before tracking can resume.
+Once parked, the dawn step is skipped entirely and `ready` stays off. A parked
+pergola is at 0% by construction, so an open one was opened by a person — the
+latch clears at once and tracking resumes, whoever is home.
 
 The resume delay is one-directional — only coming back is debounced, since a
 brief return shouldn't re-open a parked pergola. Winter mode ignores presence

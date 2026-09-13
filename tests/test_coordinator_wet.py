@@ -293,28 +293,50 @@ class TestOtherGuardsStillOutrank:
 
 
 class TestCalibrationInteraction:
-    async def test_calibration_closes_then_the_reopen_is_gated(
+    async def test_rain_closed_overnight_stays_shut_at_dawn(
         self, hass: HomeAssistant, make_coordinator
     ) -> None:
-        """Wet at calibration time: close is fine, reopen is not.
+        """The controller's rain close left it at 0% and the pad is wet.
 
-        The intended posture — the pergola sits at 0% rather than
-        `cloudy_target` until the blades dry.
+        The dawn step unlocks without moving (it never closes any more);
+        the first tick then hits the wet gate. Intended posture — the
+        pergola sits at 0% rather than the morning target until the
+        blades dry.
         """
         coordinator = await make_coordinator(
-            tilt=50, moisture="on", ready=False
+            tilt=0, moisture="on", ready=False
         )
-        coordinator._last_known_position = None
+        coordinator._last_known_position = 50.0
         calls = mock_working_cover(hass)
 
         await coordinator._async_calibrate()
 
         assert coordinator._pergola_ready is True
-        assert calls["close_cover_tilt"]
+        assert not calls["close_cover_tilt"], "dawn step moves nothing"
 
         await coordinator._async_update_data()
 
         assert coordinator.blocked_by == "wet_blades"
+        assert not calls["set_cover_tilt_position"]
+
+    async def test_hand_opened_wet_pergola_tracks_at_dawn(
+        self, hass: HomeAssistant, make_coordinator
+    ) -> None:
+        """Opened by hand the evening before, pad still wet: the channels
+        were drained by that open, and the dawn step no longer closes it
+        back into the gate's scope — so it simply tracks."""
+        coordinator = await make_coordinator(
+            tilt=50, moisture="on", ready=False
+        )
+        coordinator._last_known_position = 0.0
+        calls = mock_working_cover(hass)
+
+        await coordinator._async_calibrate()
+        await hass.async_block_till_done()
+
+        assert not calls["close_cover_tilt"]
+        assert coordinator.blocked_by != "wet_blades"
+        assert calls["set_cover_tilt_position"], "tracking, not gated"
 
     async def test_descent_through_zero_parks_instead_of_reopening(
         self, hass: HomeAssistant, make_coordinator

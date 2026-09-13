@@ -352,6 +352,25 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         before = (self._presence_parked, self._presence_on_since)
 
+        # A parked pergola is at 0% by construction: the latch is only ever
+        # set right after a verified close. So any position at or above
+        # CLOSED_THRESHOLD while parked can only mean a human opened it, and
+        # a human command beats the automation — release the latch at once,
+        # whoever is home. The resume delay below still governs *automatic*
+        # resume after an arrival; it must not be used to drive a hand-opened
+        # pergola back shut (v1.23.1 did exactly that, 10 min after the
+        # owners got home). Same rule the wet gate applies to manual opens.
+        # Safe at boot only because this runs below `_first_run`: an
+        # unavailable cover reads 0%, which fails this check and stays parked.
+        if self._presence_parked and self._get_cover_tilt() >= CLOSED_THRESHOLD:
+            self._presence_parked = False
+            # A calibration skipped "because parked" left
+            # `_calibration_deferred` set; the retry in the loop picks it up
+            # this same cycle now that `parked` is False.
+            _LOGGER.info(
+                "Pergola: opened by hand while parked — resuming tracking"
+            )
+
         if solar.presence_is_away(self._get_state(entity_id)):
             self._presence_on_since = None
         else:
@@ -1313,14 +1332,20 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.hass.async_create_task(self.async_request_refresh())
 
     async def _async_calibrate(self) -> None:
-        """Morning calibration: close fully, verify, unlock.
+        """Morning calibration: unlock the day without moving anything.
 
-        Skips the close-and-verify if the current cover position still
-        matches `_last_known_position` (the last value the integration
-        successfully commanded). In that case no drift could have
-        happened overnight, so we mark today as calibrated without
-        moving — avoids the useless full-close cycle when the evening
-        target equals the morning target.
+        Up to v1.23.1 this closed the pergola whenever the dawn position
+        differed from `_last_known_position`. In practice that difference
+        was always a hand move (remote, Somfy "my") or the controller's own
+        rain close the evening before, and the day's first target was
+        above the position anyway — so the close bought nothing. The zero
+        the mechanism actually needs is guaranteed elsewhere:
+        `_midnight_reset` clears `_descent_calibrated`, so the first
+        descent of the day recalibrates through 0% before moving. Openings
+        never needed one (the phase A ramp opens all morning without one).
+
+        So: mark today as calibrated, unlock, and let the loop track. The
+        position mismatch is still logged for the record.
         """
         if self.rain_hold:
             _LOGGER.info("Pergola: calibration deferred — rain hold active")
@@ -1328,8 +1353,9 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
 
         # Already parked for an empty house: don't calibrate at all. `ready`
-        # stays off, so nothing moves today either. (Before parking,
-        # calibration is allowed to run — its close is what parks us.)
+        # stays off, so nothing moves today either. (A pergola left open by
+        # an empty house is unlocked normally and parks at the day's first
+        # descent instead.)
         if self.presence_parked:
             _LOGGER.info(
                 "Pergola: calibration skipped — parked closed, nobody home"
@@ -1348,8 +1374,7 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._calibration_deferred = True
             return
 
-        cover_id = self._entity(CONF_COVER_ENTITY)
-        if not cover_id:
+        if not self._entity(CONF_COVER_ENTITY):
             return
 
         self._calibrating = True
@@ -1365,37 +1390,24 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     and abs(current_pos - last_known) <= deadband
                 ):
                     _LOGGER.info(
-                        "Pergola: skip morning calibration — position "
-                        "%d%% matches last known %d%% (no drift)",
+                        "Pergola: morning calibration — position %d%% "
+                        "matches last known %d%% (no drift)",
                         int(current_pos), int(last_known),
                     )
-                    self._last_calibration = today
                 else:
+                    # Someone (or the controller's rain close) moved the
+                    # pergola since our last command. Not closing here is
+                    # deliberate — see the docstring. `_last_known_position`
+                    # is left alone: it still means "last position *we* set".
                     _LOGGER.info(
-                        "Pergola: starting morning calibration "
-                        "(position=%d%%, last known=%s)",
+                        "Pergola: morning calibration — position %d%% "
+                        "differs from last known %s; no dawn close, the "
+                        "first descent recalibrates through 0%%",
                         int(current_pos),
                         f"{int(last_known)}%" if last_known is not None
                         else "unknown",
                     )
-                    success = await self._async_close_and_verify(cover_id)
-                    if not success:
-                        _LOGGER.warning(
-                            "Pergola: morning calibration failed"
-                        )
-                        return
-                    self._last_calibration = today
-                    _LOGGER.info("Pergola: calibration successful")
-
-                    # An actual close while nobody's home is the parking
-                    # moment (the drift-skip branch above isn't — it never
-                    # moved, so the blades aren't at 0%).
-                    if self._mode == MODE_SUMMER and self.presence_away:
-                        self._presence_parked = True
-                        _LOGGER.info(
-                            "Pergola: nobody home — staying closed after "
-                            "calibration"
-                        )
+                self._last_calibration = today
 
             self._pergola_ready = True
             self._descent_calibrated = False

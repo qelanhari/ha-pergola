@@ -178,6 +178,10 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._first_run: bool = True
         self._mode_just_changed: bool = False
         self._sunny_just_changed: bool = False
+        # Winter hold released for the day's first move: set by the morning
+        # calibration, cleared once the pergola reaches a target. Without it
+        # yesterday's evening position (≈95%) would be held all day.
+        self._winter_day_start: bool = False
         # Last position the integration successfully commanded; survives
         # restarts via Store. Used to skip the morning calibration cycle
         # when the cover hasn't drifted overnight.
@@ -606,6 +610,7 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self._last_calibration = None
             self._pergola_ready = data.get("pergola_ready", False)
             self._descent_calibrated = data.get("descent_calibrated", False)
+            self._winter_day_start = data.get("winter_day_start", False)
             self._consecutive_failures = data.get("consecutive_failures", 0)
             self._last_known_position = data.get("last_known_position")
             self._rain_last_on = _parse_utc(data.get("rain_last_on"))
@@ -628,6 +633,7 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ),
             "pergola_ready": self._pergola_ready,
             "descent_calibrated": self._descent_calibrated,
+            "winter_day_start": self._winter_day_start,
             "consecutive_failures": self._consecutive_failures,
             "last_known_position": self._last_known_position,
             "rain_last_on": (
@@ -906,7 +912,9 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         reset_hold = self._mode_just_changed or (
             self._sunny_just_changed and self._is_sunny
         )
-        hold_pos = 0.0 if reset_hold else current_pos
+        hold_pos = (
+            0.0 if reset_hold or self._winter_day_start else current_pos
+        )
         if self._mode == MODE_WINTER:
             solar_percent = solar.compute_winter_target(
                 self._profile_angle, offset, hold_pos, max_angle, step
@@ -1045,6 +1053,7 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.debug(
                 "No move: delta %.0f%% ≤ deadband %d%%", delta, deadband
             )
+            self._winter_day_start = False
             return self._build_data()
 
         if not self._pergola_ready:
@@ -1116,7 +1125,8 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         _LOGGER.info(
             "Moving: %d%% → %d%% (%s)", int(current_pos), int(final), reason
         )
-        await self._async_move_and_verify(cover_id, int(final))
+        if await self._async_move_and_verify(cover_id, int(final)):
+            self._winter_day_start = False
         return self._build_data()
 
     def _update_cloud_detection(self, azim: float, elev: float) -> None:
@@ -1346,6 +1356,11 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         So: mark today as calibrated, unlock, and let the loop track. The
         position mismatch is still logged for the record.
+
+        Winter is the exception that does close: its hold (`max(target,
+        position)`) would otherwise carry yesterday's evening position into
+        today. `_winter_day_start` releases the hold until the first move,
+        so the low dawn target becomes a descent and goes through 0%.
         """
         if self.rain_hold:
             _LOGGER.info("Pergola: calibration deferred — rain hold active")
@@ -1408,6 +1423,7 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         else "unknown",
                     )
                 self._last_calibration = today
+                self._winter_day_start = True
 
             self._pergola_ready = True
             self._descent_calibrated = False

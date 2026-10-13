@@ -93,7 +93,7 @@ display name at creation time, so yours may carry a prefix (e.g.
 
 ### Modes
 
-- **Hiver (Winter)** — Slats track the sun upward as it rises, then hold the highest position when the sun descends. Maximizes direct sunlight.
+- **Hiver (Winter)** — Each morning the slats close, then track the sun upward as it rises and hold the highest position when the sun descends. Maximizes direct sunlight.
 - **Été (Summer)** — Slats follow the sun's profile angle to block direct rays while preserving airflow and diffuse light. Flips blade side at midday.
 - **Manuel (Manual)** — Control loop disabled. You're in charge.
 
@@ -214,7 +214,7 @@ percent = (raw_angle / max_opening_angle) × 100
 return max(quantize(percent, step_size), current_pos)
 ```
 
-The `max(…, current_pos)` keeps the position from descending as the sun sets, holding the peak target reached for the day.
+The `max(…, current_pos)` keeps the position from descending as the sun sets, holding the peak target reached for the day. The hold is released from the morning calibration until the first move of the day, so the low dawn target is a descent: the pergola closes through 0% and starts the day from the first sun ray. Up to 1.24.0 the evening position (≈95%) was instead held all the next day.
 
 ### Summer mode — two-phase
 
@@ -251,7 +251,7 @@ The PV "sunny" threshold is dynamic: `pv_threshold = max(0, cos(AoI)) × pv_max 
 
 When sun elevation crosses `min_elevation` and `ready` is False, the integration marks today as calibrated and unlocks — **without moving**. It logs whether the cover still sits at `last_known_position` (the last position the integration itself commanded) or was moved since (by remote, or by the controller's own rain close).
 
-The mechanical zero the mechanism needs is provided by the **descent rule** instead: midnight clears the descent-calibrated flag, so the day's first descent closes through 0% before moving. Openings never needed a zero — the summer phase A ramp opens all morning without one — and the day's first move is almost always an opening. Until 1.24.0 the dawn step closed the pergola whenever it had been moved by hand the evening before, which is what a "morning calibration" looked like in practice: a pointless close-and-reopen.
+The mechanical zero the mechanism needs is provided by the **descent rule** instead: midnight clears the descent-calibrated flag, so the day's first descent closes through 0% before moving. Openings never needed a zero — the summer phase A ramp opens all morning without one — and in summer the day's first move is almost always an opening. In winter it is a descent by design (see *Winter mode*), so a winter morning still closes and reopens. Until 1.24.0 the dawn step closed the pergola whenever it had been moved by hand the evening before, which is what a "morning calibration" looked like in practice: a pointless close-and-reopen.
 
 Rain, an already-parked pergola and a `temperature` / `security` lock still defer the step; the next unblocked cycle retries it. `button.pergola_recalibrate` still performs a real close-and-verify on demand.
 

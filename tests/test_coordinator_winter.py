@@ -13,13 +13,13 @@ from __future__ import annotations
 
 import pytest
 
-pytest.importorskip("pytest_homeassistant_custom_component")
+pytest.importorskip("pytest_homeassistant")
 
 from homeassistant.core import HomeAssistant
 
 from coordinator_harness import mock_working_cover
 
-from pytest_homeassistant_custom_component.common import async_mock_service
+from pytest_homeassistant.common import async_mock_service
 
 from custom_components.pergola_bioclimatique.const import MODE_WINTER
 

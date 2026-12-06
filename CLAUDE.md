@@ -17,17 +17,19 @@ Two flavors of tests, picked by the developer based on what's installed:
 pytest                                 # solar + helper + snapshot (~160 tests)
 
 # Full suite (incl. end-to-end install/options flow with mocked HA).
-# Needs pytest-homeassistant-custom-component — install in an isolated venv:
-python3 -m venv .venv-test
-.venv-test/bin/pip install -r requirements_test.txt
+# Needs pytest-homeassistant (same version as HA core; the old
+# pytest-homeassistant-custom-component stopped at 2026.10.4) and Python
+# 3.14.4 — on 3.14.3 the recorder fixtures crash:
+uv venv -p 3.14.4 .venv-test
+.venv-test/bin/python -m pip install -r requirements_test.txt  # or: uv pip install -p .venv-test
 .venv-test/bin/pytest                  # ~169 tests including flow walkthroughs
 ```
 
 Test layout:
 - `tests/test_solar.py` — pure math (compute_profile_angle, winter/summer targets, cloud detection).
 - `tests/test_config_flow_helpers.py` — helper functions in config_flow.py (`_geometry_defaults`, `_cloud_defaults`, `_geometry_has_non_defaults`, `_cloud_has_non_defaults`); parametrized across cardinal directions. Includes a storage-equivalence proof that the basic flow stores a byte-identical dict to the legacy default install.
-- `tests/test_config_flow.py` — install + Options walkthroughs against a mocked Home Assistant. Skipped automatically (via `pytest.importorskip`) when the plugin isn't installed.
-- `tests/test_coordinator_locks.py`, `tests/test_coordinator_presence.py`, `tests/test_coordinator_wet.py`, `tests/test_coordinator_winter.py` — the rain hold, safety-lock gates, summer presence parking, the wet-blade gate and the winter day start against a mocked HA (skipped without the plugin, like `test_config_flow.py`). The `make_coordinator` / `no_sleeping` fixtures live in `tests/conftest.py` behind an HA-availability check; plain helpers (`entry_data`, `state_event`, `mock_working_cover`) live in `tests/coordinator_harness.py`. `make_coordinator` tears each coordinator down via `async_teardown()` **and** `async_shutdown()` — the midnight-reset listener and the refresh debouncer both otherwise trip the harness's lingering-timer check. Use `mock_working_cover` (not `async_mock_service`) when a test needs a close to actually *succeed*.
+- `tests/test_config_flow.py` — install + Options walkthroughs against a mocked Home Assistant. Skipped automatically (via `pytest.importorskip`) when `pytest-homeassistant` isn't installed.
+- `tests/test_coordinator_locks.py`, `tests/test_coordinator_presence.py`, `tests/test_coordinator_wet.py`, `tests/test_coordinator_winter.py`, `tests/test_coordinator_open_tilt.py` — the rain hold, safety-lock gates, summer presence parking, the wet-blade gate, the winter day start and the full-open command (native open only while Overkiz's `open_tilt_position` is 100) against a mocked HA (skipped without the plugin, like `test_config_flow.py`). The `make_coordinator` / `no_sleeping` fixtures live in `tests/conftest.py` behind an HA-availability check; plain helpers (`entry_data`, `state_event`, `mock_working_cover`) live in `tests/coordinator_harness.py`. `make_coordinator` tears each coordinator down via `async_teardown()` **and** `async_shutdown()` — the midnight-reset listener and the refresh debouncer both otherwise trip the harness's lingering-timer check. Use `mock_working_cover` (not `async_mock_service`) when a test needs a close to actually *succeed*.
 - `tests/test_baseline_snapshot.py` — day-in-the-life regression: locks `(profile_angle, winter_target, summer_target)` outputs for a representative summer and winter day. First run bootstraps `tests/snapshots/baseline.json` and skips; rerun validates. `UPDATE_SNAPSHOT=1 pytest …` rewrites the snapshot for intentional algorithm changes.
 - `tests/conftest.py` — `default_config` / `minimal_config` / `customized_config` fixtures mirroring the current schema.
 

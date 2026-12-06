@@ -19,13 +19,13 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-pytest.importorskip("pytest_homeassistant_custom_component")
+pytest.importorskip("pytest_homeassistant")
 
 from homeassistant.core import HomeAssistant
 
 from coordinator_harness import COVER, LOCK, RAIN, state_event
 
-from pytest_homeassistant_custom_component.common import async_mock_service
+from pytest_homeassistant.common import async_mock_service
 
 
 class TestRainHoldGate:

@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 def _ha_plugin_available() -> bool:
     try:
-        import pytest_homeassistant_custom_component  # noqa: F401
+        import pytest_homeassistant  # noqa: F401
     except ImportError:
         return False
     return True
@@ -68,7 +68,7 @@ if _ha_plugin_available():
         from custom_components.pergola_bioclimatique.coordinator import (
             PergolaCoordinator,
         )
-        from pytest_homeassistant_custom_component.common import MockConfigEntry
+        from pytest_homeassistant.common import MockConfigEntry
 
         created: list = []
 

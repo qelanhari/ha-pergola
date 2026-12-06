@@ -656,12 +656,25 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     # --- Movement with verification ---
 
+    def _open_tilt_is_full(self, cover_id: str) -> bool:
+        """Whether `open_cover_tilt` drives the slats to 100%.
+
+        Since HA 2026.12 the Overkiz bioclimatic pergola opens its tilt to
+        `open_tilt_position` (60, slats vertical) instead of sending the native
+        open. A cover without the attribute (HA < 2026.12) opens to 100%.
+        """
+        state = self.hass.states.get(cover_id)
+        if state is None:
+            return True
+        return state.attributes.get("open_tilt_position", 100) == 100
+
     async def _async_move_and_verify(
         self, cover_id: str, target: int, tolerance: int = 5, wait: int = 30,
     ) -> bool:
         """Send move command, wait, verify position reached.
 
-        Uses open/close commands for 100%/0% to preserve motor calibration.
+        Uses open/close commands for 100%/0% to preserve motor calibration,
+        unless the cover's "open tilt" is no longer 100% (Overkiz, HA 2026.12).
         """
         if target == 0:
             _LOGGER.debug("Command: close cover tilt (0%%)")
@@ -669,7 +682,7 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "cover", "close_cover_tilt",
                 target={"entity_id": cover_id},
             )
-        elif target == 100:
+        elif target == 100 and self._open_tilt_is_full(cover_id):
             _LOGGER.debug("Command: open cover tilt (100%%)")
             await self.hass.services.async_call(
                 "cover", "open_cover_tilt",

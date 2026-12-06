@@ -21,7 +21,7 @@ from unittest.mock import patch
 import pytest
 
 # Skip the whole module if pytest-homeassistant-custom-component isn't installed.
-pytest.importorskip("pytest_homeassistant_custom_component")
+pytest.importorskip("pytest_homeassistant")
 
 from homeassistant import config_entries
 from homeassistant.const import CONF_NAME
@@ -101,7 +101,7 @@ from custom_components.pergola_bioclimatique.const import (
     entry_value,
 )
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 
 # ---------------------------------------------------------------------------

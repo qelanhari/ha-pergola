@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-pytest.importorskip("pytest_homeassistant_custom_component")
+pytest.importorskip("pytest_homeassistant")
 
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
@@ -36,7 +36,7 @@ from custom_components.pergola_bioclimatique.const import (
     MODE_WINTER,
 )
 
-from pytest_homeassistant_custom_component.common import async_mock_service
+from pytest_homeassistant.common import async_mock_service
 
 
 class TestAwayDoesNotActImmediately:

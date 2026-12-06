@@ -17,4 +17,4 @@
 # The brew-managed system Python on macOS frequently conflicts with these
 # dependencies; the venv keeps the install isolated and disposable.
 
-pytest-homeassistant-custom-component
+pytest-homeassistant==2026.12.0

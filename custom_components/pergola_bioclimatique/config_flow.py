@@ -46,6 +46,7 @@ from .const import (
     CONF_HYSTERESIS_DURATION,
     CONF_LIGHT_SENSOR_ENTITY,
     CONF_LUX_AZ_MAX,
+    CONF_CLEAR_SKY_RATIO,
     CONF_LUX_AZ_MIN,
     CONF_LUX_SUNNY_RATIO,
     CONF_MAX_OPENING_ANGLE,
@@ -86,6 +87,7 @@ from .const import (
     DEFAULT_HUMID_DRY_DELAY,
     DEFAULT_HYSTERESIS_DURATION,
     DEFAULT_LUX_AZ_MAX,
+    DEFAULT_CLEAR_SKY_RATIO,
     DEFAULT_LUX_AZ_MIN,
     DEFAULT_LUX_SUNNY_RATIO,
     DEFAULT_MAX_OPENING_ANGLE,
@@ -135,6 +137,7 @@ _CLOUD_ADVANCED_FIELDS: tuple[str, ...] = (
     CONF_PV_OBSERVABLE_COS,
     CONF_LUX_AZ_MIN,
     CONF_LUX_AZ_MAX,
+    CONF_CLEAR_SKY_RATIO,
 )
 
 
@@ -172,6 +175,7 @@ def _cloud_defaults(face_azimuth: float) -> dict[str, Any]:
         CONF_PV_OBSERVABLE_COS: DEFAULT_PV_OBSERVABLE_COS,
         CONF_LUX_AZ_MIN: DEFAULT_LUX_AZ_MIN,
         CONF_LUX_AZ_MAX: DEFAULT_LUX_AZ_MAX,
+        CONF_CLEAR_SKY_RATIO: DEFAULT_CLEAR_SKY_RATIO,
     }
 
 
@@ -661,6 +665,15 @@ def _cloud_advanced_schema(defaults: dict[str, Any] | None = None) -> vol.Schema
                 NumberSelectorConfig(
                     min=0, max=360, step=5, mode=NumberSelectorMode.BOX,
                     unit_of_measurement="°",
+                )
+            ),
+            vol.Required(
+                CONF_CLEAR_SKY_RATIO,
+                default=d.get(CONF_CLEAR_SKY_RATIO, DEFAULT_CLEAR_SKY_RATIO),
+            ): NumberSelector(
+                NumberSelectorConfig(
+                    min=0.0, max=1.0, step=0.05,
+                    mode=NumberSelectorMode.SLIDER,
                 )
             ),
         }

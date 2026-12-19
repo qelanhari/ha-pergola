@@ -126,7 +126,8 @@
           "lux_sunny_ratio": "Lux sunny threshold",
           "pv_observable_cos": "PV observable cosine threshold",
           "lux_az_min": "Lux observable: min sun azimuth",
-          "lux_az_max": "Lux observable: max sun azimuth"
+          "lux_az_max": "Lux observable: max sun azimuth",
+          "clear_sky_ratio": "Sunny share of learned clear sky"
         },
         "data_description": {
           "pv_max_watts": "Maximum power your PV system produces under ideal conditions.",
@@ -138,7 +139,8 @@
           "lux_sunny_ratio": "Lux above this × sin(sun elevation) counts as sunny. Tune from a clear midday reading.",
           "pv_observable_cos": "Advanced — leave default unless the panel is mounted oddly. PV only votes 'sunny' when the cos(angle of incidence) on the panel exceeds this; protects against false-cloudy when the panel is too off-axis.",
           "lux_az_min": "Advanced — sun azimuth at which the lux sensor starts seeing direct sun.",
-          "lux_az_max": "Advanced — sun azimuth past which the lux sensor no longer sees direct sun."
+          "lux_az_max": "Advanced — sun azimuth past which the lux sensor no longer sees direct sun.",
+          "clear_sky_ratio": "Each sensor's clear-sky reading is learned per sun position (seeded from recorder history, then from live readings). A sensor votes sunny only above this share of it, so an overcast day stays cloudy in any season. It can only raise the fixed thresholds above, never lower them. 0 = fixed thresholds only."
         }
       }
     }
@@ -266,7 +268,8 @@
           "lux_sunny_ratio": "Lux sunny threshold",
           "pv_observable_cos": "PV observable cosine threshold",
           "lux_az_min": "Lux observable: min sun azimuth",
-          "lux_az_max": "Lux observable: max sun azimuth"
+          "lux_az_max": "Lux observable: max sun azimuth",
+          "clear_sky_ratio": "Sunny share of learned clear sky"
         },
         "data_description": {
           "pv_max_watts": "Maximum power your PV system produces under ideal conditions.",
@@ -278,7 +281,8 @@
           "lux_sunny_ratio": "Lux above this × sin(sun elevation) counts as sunny.",
           "pv_observable_cos": "Advanced — PV only votes 'sunny' when cos(angle of incidence) on the panel exceeds this.",
           "lux_az_min": "Advanced — sun azimuth at which the lux sensor starts seeing direct sun.",
-          "lux_az_max": "Advanced — sun azimuth past which the lux sensor no longer sees direct sun."
+          "lux_az_max": "Advanced — sun azimuth past which the lux sensor no longer sees direct sun.",
+          "clear_sky_ratio": "Share of the learned clear-sky reading (same sun position) a sensor must exceed to vote sunny. 0 = fixed thresholds only."
         }
       }
     }

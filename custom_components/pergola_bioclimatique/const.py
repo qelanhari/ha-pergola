@@ -75,6 +75,7 @@ CONF_LUX_SUNNY_RATIO = "lux_sunny_ratio"
 CONF_PV_OBSERVABLE_COS = "pv_observable_cos"
 CONF_LUX_AZ_MIN = "lux_az_min"
 CONF_LUX_AZ_MAX = "lux_az_max"
+CONF_CLEAR_SKY_RATIO = "clear_sky_ratio"
 
 # Defaults — Geometry
 # Pergola model preset identifier. "custom" means "use integration defaults"
@@ -156,6 +157,11 @@ DEFAULT_LUX_SUNNY_RATIO = 25000
 DEFAULT_PV_OBSERVABLE_COS = 0.4
 DEFAULT_LUX_AZ_MIN = 120
 DEFAULT_LUX_AZ_MAX = 260
+# Share of the learned clear-sky reading (same sun position, see
+# clear_sky.py) a sensor must exceed to vote "sunny". It only ever raises
+# the fixed thresholds above. 0.6 sits between overcast (≤ 0.3 of clear sky
+# on the reference install) and thin haze (≥ 0.7). 0 = fixed thresholds only.
+DEFAULT_CLEAR_SKY_RATIO = 0.6
 
 # Modes
 MODE_WINTER = "Hiver"

@@ -35,6 +35,7 @@ from custom_components.pergola_bioclimatique.config_flow import (
 from custom_components.pergola_bioclimatique.const import (
     CONF_BLADE_PITCH_RATIO,
     CONF_CALIBRATION_OFFSET,
+    CONF_CLEAR_SKY_RATIO,
     CONF_CLOUDY_TARGET,
     CONF_COVER_ENTITY,
     CONF_DEADBAND,
@@ -71,6 +72,7 @@ from custom_components.pergola_bioclimatique.const import (
     CONF_UPDATE_INTERVAL,
     DEFAULT_BLADE_PITCH_RATIO,
     DEFAULT_CALIBRATION_OFFSET,
+    DEFAULT_CLEAR_SKY_RATIO,
     DEFAULT_CLOUDY_TARGET,
     DEFAULT_DEADBAND,
     DEFAULT_FACE_AZIMUTH,
@@ -244,6 +246,7 @@ def _expected_default_data(face_az: int, *, with_cloud: bool) -> dict:
         data[CONF_PV_OBSERVABLE_COS] = DEFAULT_PV_OBSERVABLE_COS
         data[CONF_LUX_AZ_MIN] = DEFAULT_LUX_AZ_MIN
         data[CONF_LUX_AZ_MAX] = DEFAULT_LUX_AZ_MAX
+        data[CONF_CLEAR_SKY_RATIO] = DEFAULT_CLEAR_SKY_RATIO
     return data
 
 
@@ -430,6 +433,7 @@ class TestInstallFlow:
                 CONF_PV_OBSERVABLE_COS: DEFAULT_PV_OBSERVABLE_COS,
                 CONF_LUX_AZ_MIN: DEFAULT_LUX_AZ_MIN,
                 CONF_LUX_AZ_MAX: DEFAULT_LUX_AZ_MAX,
+                CONF_CLEAR_SKY_RATIO: DEFAULT_CLEAR_SKY_RATIO,
             },
         )
         assert result["type"] == FlowResultType.CREATE_ENTRY

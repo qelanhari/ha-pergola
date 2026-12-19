@@ -20,10 +20,12 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
-from . import solar
+from . import clear_sky, solar
+from .clear_sky_store import SENSOR_LUX, SENSOR_PV, ClearSkyStore
 from .const import (
     CONF_BLADE_PITCH_RATIO,
     CONF_CALIBRATION_OFFSET,
+    CONF_CLEAR_SKY_RATIO,
     CONF_CLOUDY_TARGET,
     CONF_COVER_ENTITY,
     CONF_DEADBAND,
@@ -64,6 +66,7 @@ from .const import (
     CONF_UPDATE_INTERVAL,
     DEFAULT_BLADE_PITCH_RATIO,
     DEFAULT_CALIBRATION_OFFSET,
+    DEFAULT_CLEAR_SKY_RATIO,
     DEFAULT_CLOUDY_TARGET,
     DEFAULT_DEADBAND,
     DEFAULT_FACE_AZIMUTH,
@@ -106,6 +109,9 @@ _LOGGER = logging.getLogger(__name__)
 STORAGE_VERSION = 1
 STORAGE_KEY = f"{DOMAIN}.state"
 
+# A PV reading above this multiple of `pv_max_watts` is a sensor glitch.
+PV_CEILING_FACTOR = 1.2
+
 
 def _parse_utc(value: Any) -> datetime | None:
     """Restore a persisted UTC timestamp, or None if unusable.
@@ -141,6 +147,19 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self._store = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._unsub_listeners: list[Any] = []
+        # Learned clear-sky reading per sun position, per cloud sensor. The
+        # ceiling keeps a PV glitch from teaching an impossible reference.
+        self._clear_sky = ClearSkyStore(
+            hass,
+            self._entity(CONF_PV_POWER_ENTITY),
+            self._entity(CONF_LIGHT_SENSOR_ENTITY),
+            PV_CEILING_FACTOR
+            * self._cfg(CONF_PV_MAX_WATTS, DEFAULT_PV_MAX_WATTS),
+        )
+        self._seed_task: asyncio.Task[None] | None = None
+        # Last cloud readings and thresholds, surfaced as attributes of the
+        # sunny binary sensor. Not persisted: derived from live inputs.
+        self._cloud_diagnostics: dict[str, Any] = {}
 
         # Internal state (replaces all helper entities)
         self._mode: str = MODE_WINTER
@@ -205,6 +224,11 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     @property
     def is_sunny(self) -> bool:
         return self._is_sunny
+
+    @property
+    def cloud_diagnostics(self) -> dict[str, Any]:
+        """What the last cloud decision was based on, per sensor."""
+        return dict(self._cloud_diagnostics)
 
     @property
     def pergola_ready(self) -> bool:
@@ -521,10 +545,17 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def async_setup(self) -> None:
         """Load persisted state and register listeners."""
         await self._load_state()
+        await self._clear_sky.async_load()
+        # In the background: a year of statistics must not delay startup.
+        self._seed_task = self.config_entry.async_create_background_task(
+            self.hass, self._clear_sky.async_seed(), "pergola clear-sky seed"
+        )
         self._register_listeners()
 
     async def async_teardown(self) -> None:
         """Unregister listeners."""
+        if self._seed_task and not self._seed_task.done():
+            self._seed_task.cancel()
         for unsub in self._unsub_listeners:
             unsub()
         self._unsub_listeners.clear()
@@ -645,6 +676,7 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if self._presence_on_since else None
             ),
         })
+        await self._clear_sky.async_save_if_dirty()
 
     # --- Mode control (called from SelectEntity) ---
 
@@ -1156,78 +1188,14 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._is_sunny = True
             return
 
-        alpha = self._cfg(CONF_PV_SMOOTH_ALPHA, DEFAULT_PV_SMOOTH_ALPHA)
         hysteresis = self._cfg(
             CONF_HYSTERESIS_DURATION, DEFAULT_HYSTERESIS_DURATION
         )
-
-        # PV branch ---------------------------------------------------------
-        pv_threshold = 0.0
-        pv_observable = False
-        pv_raw = 0.0
+        readings: list[solar.CloudReading] = []
         if pv_entity:
-            pv_raw = self._get_float(pv_entity)
-            if self._pv_smooth_stale:
-                # Persisted value carries over from yesterday's PV. Reseed
-                # from the live sensor on the first cycle that has a
-                # plausible reading.
-                self._pv_smooth = pv_raw
-            else:
-                self._pv_smooth = solar.smooth_pv(
-                    pv_raw, self._pv_smooth, alpha
-                )
-
-            pv_max = self._cfg(CONF_PV_MAX_WATTS, DEFAULT_PV_MAX_WATTS)
-            ratio = self._cfg(CONF_PV_SUNNY_RATIO, DEFAULT_PV_SUNNY_RATIO)
-            panel_azimuth = self._cfg(
-                CONF_PV_PANEL_AZIMUTH, DEFAULT_PV_PANEL_AZIMUTH
-            )
-            panel_tilt = self._cfg(CONF_PV_PANEL_TILT, DEFAULT_PV_PANEL_TILT)
-            pv_threshold = solar.compute_pv_threshold(
-                elev, azim, panel_azimuth, panel_tilt, pv_max, ratio,
-            )
-            cos_aoi = solar.panel_cos_aoi(
-                elev, azim, panel_azimuth, panel_tilt
-            )
-            obs_cos = self._cfg(
-                CONF_PV_OBSERVABLE_COS, DEFAULT_PV_OBSERVABLE_COS
-            )
-            pv_observable = cos_aoi > obs_cos
-            _LOGGER.debug(
-                "Cloud PV: raw=%.0fW, smooth=%.1fW, thr=%.0fW, "
-                "cos_aoi=%.2f (>%.2f? %s)",
-                pv_raw, self._pv_smooth, pv_threshold,
-                cos_aoi, obs_cos, pv_observable,
-            )
-
-        # Lux branch --------------------------------------------------------
-        lux_threshold = 0.0
-        lux_observable = False
-        lux_raw = 0.0
+            readings.append(self._read_pv(pv_entity, azim, elev))
         if light_entity:
-            lux_raw = self._get_float(light_entity)
-            if self._pv_smooth_stale:
-                self._lux_smooth = lux_raw
-            else:
-                self._lux_smooth = solar.smooth_pv(
-                    lux_raw, self._lux_smooth, alpha
-                )
-
-            lux_ratio = self._cfg(
-                CONF_LUX_SUNNY_RATIO, DEFAULT_LUX_SUNNY_RATIO
-            )
-            lux_threshold = lux_ratio * math.sin(
-                math.radians(max(0.0, elev))
-            )
-            az_min = self._cfg(CONF_LUX_AZ_MIN, DEFAULT_LUX_AZ_MIN)
-            az_max = self._cfg(CONF_LUX_AZ_MAX, DEFAULT_LUX_AZ_MAX)
-            lux_observable = solar.azimuth_in_window(azim, az_min, az_max)
-            _LOGGER.debug(
-                "Cloud lux: raw=%.0f, smooth=%.1f, thr=%.0f, "
-                "azim=%.1f in [%.0f,%.0f]? %s",
-                lux_raw, self._lux_smooth, lux_threshold,
-                azim, az_min, az_max, lux_observable,
-            )
+            readings.append(self._read_lux(light_entity, azim, elev))
 
         # Stale flag is cleared after the first reseeding cycle. Also wipe
         # the carried-over is_sunny so the first decision on a new day is
@@ -1239,15 +1207,9 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._sunny_changed_at = datetime.min
         self._pv_smooth_stale = False
 
-        sunny_now = solar.is_sunny(
-            self._pv_smooth, pv_threshold, pv_observable,
-            self._lux_smooth, lux_threshold, lux_observable,
-            self._is_sunny,
-        )
+        sunny_now = solar.decide_sunny(readings, self._is_sunny)
         _LOGGER.debug(
-            "Cloud decision: %s (pv_obs=%s, lux_obs=%s)",
-            "sunny" if sunny_now else "cloudy",
-            pv_observable, lux_observable,
+            "Cloud decision: %s", "sunny" if sunny_now else "cloudy"
         )
 
         # Hysteresis: only change state if enough time has passed
@@ -1269,6 +1231,92 @@ class PergolaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "sunny" if sunny_now else "cloudy",
                 elapsed, hysteresis,
             )
+
+    def _smoothed(self, raw: float, previous: float) -> float:
+        """Exponentially smooth a cloud-sensor reading.
+
+        The persisted value carries over from yesterday: the first cycle
+        after a restart reseeds from the live sensor instead.
+        """
+        if self._pv_smooth_stale:
+            return raw
+        alpha = self._cfg(CONF_PV_SMOOTH_ALPHA, DEFAULT_PV_SMOOTH_ALPHA)
+        return solar.smooth_pv(raw, previous, alpha)
+
+    def _read_pv(
+        self, entity_id: str, azim: float, elev: float
+    ) -> solar.CloudReading:
+        """Smooth the PV power and judge it for this sun position."""
+        self._pv_smooth = self._smoothed(
+            self._get_float(entity_id), self._pv_smooth
+        )
+        panel_azimuth = self._cfg(
+            CONF_PV_PANEL_AZIMUTH, DEFAULT_PV_PANEL_AZIMUTH
+        )
+        panel_tilt = self._cfg(CONF_PV_PANEL_TILT, DEFAULT_PV_PANEL_TILT)
+        fixed_threshold = solar.compute_pv_threshold(
+            elev, azim, panel_azimuth, panel_tilt,
+            self._cfg(CONF_PV_MAX_WATTS, DEFAULT_PV_MAX_WATTS),
+            self._cfg(CONF_PV_SUNNY_RATIO, DEFAULT_PV_SUNNY_RATIO),
+        )
+        cos_aoi = solar.panel_cos_aoi(elev, azim, panel_azimuth, panel_tilt)
+        observable = cos_aoi > self._cfg(
+            CONF_PV_OBSERVABLE_COS, DEFAULT_PV_OBSERVABLE_COS
+        )
+        return self._cloud_reading(
+            SENSOR_PV, self._pv_smooth, fixed_threshold, observable,
+            azim, elev,
+        )
+
+    def _read_lux(
+        self, entity_id: str, azim: float, elev: float
+    ) -> solar.CloudReading:
+        """Smooth the illuminance and judge it for this sun position."""
+        self._lux_smooth = self._smoothed(
+            self._get_float(entity_id), self._lux_smooth
+        )
+        fixed_threshold = self._cfg(
+            CONF_LUX_SUNNY_RATIO, DEFAULT_LUX_SUNNY_RATIO
+        ) * math.sin(math.radians(max(0.0, elev)))
+        observable = solar.azimuth_in_window(
+            azim,
+            self._cfg(CONF_LUX_AZ_MIN, DEFAULT_LUX_AZ_MIN),
+            self._cfg(CONF_LUX_AZ_MAX, DEFAULT_LUX_AZ_MAX),
+        )
+        return self._cloud_reading(
+            SENSOR_LUX, self._lux_smooth, fixed_threshold, observable,
+            azim, elev,
+        )
+
+    def _cloud_reading(
+        self, sensor: str, value: float, fixed_threshold: float,
+        observable: bool, azim: float, elev: float,
+    ) -> solar.CloudReading:
+        """Judge a smoothed reading against its clear-sky reference.
+
+        The reference is read *before* this reading is taught to it, so a
+        reading never sets the bar it is judged by.
+        """
+        expected = self._clear_sky.expected(sensor, azim, elev)
+        self._clear_sky.observe(sensor, azim, elev, value)
+        sunny_above, cloudy_below = clear_sky.sunny_thresholds(
+            fixed_threshold, expected,
+            self._cfg(CONF_CLEAR_SKY_RATIO, DEFAULT_CLEAR_SKY_RATIO),
+        )
+        _LOGGER.debug(
+            "Cloud %s: smooth=%.0f, fixed thr=%.0f, clear sky=%s, "
+            "sunny>%.0f, cloudy<=%.0f, observable=%s",
+            sensor, value, fixed_threshold, expected,
+            sunny_above, cloudy_below, observable,
+        )
+        self._cloud_diagnostics.update({
+            f"{sensor}_smooth": round(value),
+            f"{sensor}_clear_sky": None if expected is None else round(expected),
+            f"{sensor}_clearness": clear_sky.clearness(value, expected),
+            f"{sensor}_sunny_above": round(sunny_above),
+            f"{sensor}_observable": observable,
+        })
+        return solar.CloudReading(value, sunny_above, cloudy_below, observable)
 
     # --- Morning calibration ---
 

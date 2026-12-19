@@ -96,6 +96,16 @@ class PergolaSunnySensor(PergolaBaseBinarySensor):
     def is_on(self) -> bool:
         return self.coordinator.is_sunny
 
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """What the decision rests on, per sensor (`pv_*`, `lux_*`).
+
+        `smooth` (smoothed reading), `clear_sky` (learned clear-sky reading
+        at this sun position, None until learned), `clearness` (their
+        ratio), `sunny_above` (threshold in force) and `observable`.
+        """
+        return self.coordinator.cloud_diagnostics
+
 
 class PergolaReadySensor(PergolaBaseBinarySensor):
     _attr_device_class = BinarySensorDeviceClass.RUNNING

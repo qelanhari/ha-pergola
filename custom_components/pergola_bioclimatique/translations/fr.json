@@ -126,7 +126,8 @@
           "lux_sunny_ratio": "Seuil lux ensoleillé",
           "pv_observable_cos": "Seuil cosinus PV observable",
           "lux_az_min": "Lux observable : azimut min du soleil",
-          "lux_az_max": "Lux observable : azimut max du soleil"
+          "lux_az_max": "Lux observable : azimut max du soleil",
+          "clear_sky_ratio": "Part du ciel clair appris pour « ensoleillé »"
         },
         "data_description": {
           "pv_max_watts": "Puissance maximum que votre système PV produit en conditions idéales.",
@@ -138,7 +139,8 @@
           "lux_sunny_ratio": "Lux supérieur à cette valeur × sin(élévation solaire) = ensoleillé. À calibrer depuis une mesure de plein midi clair.",
           "pv_observable_cos": "Avancé — à laisser par défaut sauf si le panneau est monté de manière inhabituelle. Le PV ne vote « ensoleillé » que si cos(angle d'incidence) sur le panneau dépasse ce seuil ; évite les faux nuageux quand le panneau est trop hors-axe.",
           "lux_az_min": "Avancé — azimut solaire à partir duquel le capteur lux voit le soleil direct.",
-          "lux_az_max": "Avancé — azimut solaire au-delà duquel le capteur lux ne voit plus le soleil direct."
+          "lux_az_max": "Avancé — azimut solaire au-delà duquel le capteur lux ne voit plus le soleil direct.",
+          "clear_sky_ratio": "La mesure par ciel clair de chaque capteur est apprise par position du soleil (amorcée depuis l'historique du recorder, puis par les mesures en direct). Un capteur ne vote « ensoleillé » qu'au-dessus de cette part, si bien qu'un jour couvert reste nuageux en toute saison. Elle ne peut que relever les seuils fixes ci-dessus, jamais les abaisser. 0 = seuils fixes seuls."
         }
       }
     }
@@ -266,7 +268,8 @@
           "lux_sunny_ratio": "Seuil lux ensoleillé",
           "pv_observable_cos": "Seuil cosinus PV observable",
           "lux_az_min": "Lux observable : azimut min du soleil",
-          "lux_az_max": "Lux observable : azimut max du soleil"
+          "lux_az_max": "Lux observable : azimut max du soleil",
+          "clear_sky_ratio": "Part du ciel clair appris pour « ensoleillé »"
         },
         "data_description": {
           "pv_max_watts": "Puissance maximum que votre système PV produit en conditions idéales.",
@@ -278,7 +281,8 @@
           "lux_sunny_ratio": "Lux supérieur à cette valeur × sin(élévation) = ensoleillé.",
           "pv_observable_cos": "Avancé — le PV ne vote « ensoleillé » que si cos(angle d'incidence) sur le panneau dépasse ce seuil.",
           "lux_az_min": "Avancé — azimut solaire à partir duquel le capteur lux voit le soleil direct.",
-          "lux_az_max": "Avancé — azimut solaire au-delà duquel le capteur lux ne voit plus le soleil direct."
+          "lux_az_max": "Avancé — azimut solaire au-delà duquel le capteur lux ne voit plus le soleil direct.",
+          "clear_sky_ratio": "Part de la mesure par ciel clair apprise (même position du soleil) qu'un capteur doit dépasser pour voter « ensoleillé ». 0 = seuils fixes seuls."
         }
       }
     }

@@ -1,6 +1,8 @@
 """Pure solar geometry and target calculation functions."""
 
 import math
+from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import datetime
 
 
@@ -187,22 +189,58 @@ def panel_cos_aoi(
     )
 
 
+@dataclass(frozen=True)
+class CloudReading:
+    """One cloud sensor's smoothed reading and the thresholds it is judged by.
+
+    ``on_threshold`` ≥ ``off_threshold``; when they are equal the sensor
+    behaves as a plain threshold.
+    """
+
+    value: float
+    on_threshold: float
+    off_threshold: float
+    observable: bool
+
+    def vote(self) -> bool | None:
+        """True = sunny, False = cloudy, None = in the hold band."""
+        if self.value > self.on_threshold:
+            return True
+        if self.value > self.off_threshold:
+            return None
+        return False
+
+
+def decide_sunny(readings: Iterable[CloudReading], previous: bool) -> bool:
+    """Combine the observable sensors' votes into the sunny state.
+
+    Any sunny vote wins. Otherwise a sensor in its hold band — or no
+    observable sensor at all — keeps the previous decision, so neither a
+    geometry blind-spot nor a reading hovering at the limit flips the state.
+    """
+    votes = [reading.vote() for reading in readings if reading.observable]
+    if True in votes:
+        return True
+    if not votes or None in votes:
+        return previous
+    return False
+
+
 def is_sunny(
     pv_smooth: float, pv_threshold: float, pv_observable: bool,
     lux_smooth: float, lux_threshold: float, lux_observable: bool,
     previous_is_sunny: bool,
 ) -> bool:
-    """Combine PV and lux signals with sun-position observability gates.
-
-    OR-combine over observable sensors. When neither sensor can currently
-    see direct sun, hold the previous decision so a momentary geometry
-    blind-spot doesn't flip the state.
-    """
-    if not pv_observable and not lux_observable:
-        return previous_is_sunny
-    pv_says = pv_observable and pv_smooth > pv_threshold
-    lux_says = lux_observable and lux_smooth > lux_threshold
-    return pv_says or lux_says
+    """`decide_sunny` for a PV and a lux sensor with plain thresholds."""
+    return decide_sunny(
+        (
+            CloudReading(pv_smooth, pv_threshold, pv_threshold, pv_observable),
+            CloudReading(
+                lux_smooth, lux_threshold, lux_threshold, lux_observable
+            ),
+        ),
+        previous_is_sunny,
+    )
 
 
 def is_recent_save(

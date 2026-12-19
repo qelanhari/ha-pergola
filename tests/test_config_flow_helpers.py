@@ -206,6 +206,7 @@ class TestCloudDefaults:
         assert result[const.CONF_PV_OBSERVABLE_COS] == const.DEFAULT_PV_OBSERVABLE_COS
         assert result[const.CONF_LUX_AZ_MIN] == const.DEFAULT_LUX_AZ_MIN
         assert result[const.CONF_LUX_AZ_MAX] == const.DEFAULT_LUX_AZ_MAX
+        assert result[const.CONF_CLEAR_SKY_RATIO] == const.DEFAULT_CLEAR_SKY_RATIO
 
 
 # ---------------------------------------------------------------------------
@@ -283,6 +284,7 @@ _CLOUD_NON_DEFAULTS = [
     (const.CONF_PV_OBSERVABLE_COS, const.DEFAULT_PV_OBSERVABLE_COS + 0.05),
     (const.CONF_LUX_AZ_MIN, const.DEFAULT_LUX_AZ_MIN + 10),
     (const.CONF_LUX_AZ_MAX, const.DEFAULT_LUX_AZ_MAX - 10),
+    (const.CONF_CLEAR_SKY_RATIO, const.DEFAULT_CLEAR_SKY_RATIO + 0.1),
 ]
 
 
@@ -372,6 +374,9 @@ def _legacy_default_install_dict(face_az: int, with_cloud: bool) -> dict:
             const.CONF_PV_OBSERVABLE_COS: const.DEFAULT_PV_OBSERVABLE_COS,
             const.CONF_LUX_AZ_MIN: const.DEFAULT_LUX_AZ_MIN,
             const.CONF_LUX_AZ_MAX: const.DEFAULT_LUX_AZ_MAX,
+            # Added in v1.25: absent from older entries, where the
+            # coordinator falls back to this same default.
+            const.CONF_CLEAR_SKY_RATIO: const.DEFAULT_CLEAR_SKY_RATIO,
         })
     return out
 

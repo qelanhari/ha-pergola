@@ -82,7 +82,7 @@ display name at creation time, so yours may carry a prefix (e.g.
 | `button.pergola_refresh_target` | Trigger an immediate control loop run. Handy when tweaking settings. |
 | `binary_sensor.pergola_ready` | Lit once the morning calibration step has run (it no longer moves anything, see below). The pergola won't move until this is on. |
 | `binary_sensor.pergola_calibrated_today` | Whether today's calibration step has run. A close through 0% is still guaranteed before the day's first descent. |
-| `binary_sensor.pergola_sunny` | Live sunny/cloudy state (only if PV/light sensor configured). |
+| `binary_sensor.pergola_sunny` | Live sunny/cloudy state (only if PV/light sensor configured). Its attributes show what the decision rests on, per sensor (`pv_*`, `lux_*`): `smooth` reading, learned `clear_sky` reading for the current sun position, their ratio `clearness`, and the `sunny_above` threshold in force. |
 | `binary_sensor.pergola_rain_hold` | Lit while rain is suppressing all movement (only if a rain sensor is configured). |
 | `binary_sensor.pergola_closed_away` | "Closed – Away": lit while an empty house is holding the pergola shut (only if a presence sensor is configured). Its `away` attribute shows the live presence reading — the two differ during the resume delay, and `resume_in_minutes` then counts that delay down. `resume_in_minutes` is `-` while nobody is home, because the clock isn't running. |
 | `binary_sensor.pergola_movement_problem` | Lit when a recent movement failed to reach its target — check for mechanical blockage. A command the controller *refused* does not light it; its `lock_origin` attribute names any lock currently reported. |
@@ -111,7 +111,9 @@ Switch modes at any time via the **Mode** select. Switching to **Manuel** stops 
 
 **It stays held long after the rain stopped.** That's `rain_clear_delay` (default 10 min, counted from the last moment the sensor read `on`), plus up to one `update_interval` before the release is picked up. Lower it, or set it to `0` if your rain entity already applies its own delay.
 
-**Pergola stays at 60% even though it's clearly sunny.** If you have a PV power sensor configured, the integration is in "cloudy" mode — your smoothed PV reading is below the sunny threshold. Check `sensor.pergola_pv_smooth` against the inverter's actual reading. You may need to adjust the peak PV power in Options if your inverter is much smaller than 3000 W default.
+**Pergola stays at 60% even though it's clearly sunny.** The integration is in "cloudy" mode. Open `binary_sensor.pergola_sunny` and compare each sensor's `*_smooth` reading with its `*_sunny_above` threshold. If `*_clear_sky` looks too high for a clear day (a past sensor glitch, panels since shaded), it fades by 1% per day; to get out of the way now, lower `clear_sky_ratio` in the advanced cloud settings (`0` = fixed thresholds only). With no `*_clear_sky` value yet, only the fixed thresholds apply: adjust the peak PV power if your inverter is much smaller than the 3000 W default.
+
+**Pergola tracks the sun on an overcast day.** Check the `*_clear_sky` attributes of `binary_sensor.pergola_sunny`: empty means no clear day has been seen yet at this sun position (and the recorder had no history to learn from), so only the fixed thresholds apply — it corrects itself after the first clear spell. Otherwise raise `clear_sky_ratio`.
 
 **Pergola flickers between positions on a partly cloudy day.** The hysteresis duration (default 15 minutes) should already smooth this out. If it's still flickering, the issue is more likely your sensor — try the lux/PV combination if you only have one.
 
@@ -162,6 +164,8 @@ custom_components/pergola_bioclimatique/
 ├── manifest.json          — version, HACS metadata
 ├── coordinator.py         — the brain: control loop, calibration, persistence
 ├── solar.py               — pure functions (compute_profile_angle, *_target, …)
+├── clear_sky.py           — pure: learned clear-sky reading per sun position
+├── clear_sky_store.py     — its persistence and seeding from the recorder
 ├── config_flow.py         — install wizard + Options flow (basic/advanced)
 ├── const.py               — every CONF_* / DEFAULT_*
 ├── presets.py             — pergola model preset registry
@@ -238,14 +242,16 @@ Quantized by `step_size`. If `blade_angle ≤ 0` (degenerate edge case just afte
 
 ### Cloud detection
 
-Decided by `is_sunny(pv_smooth, pv_threshold, pv_observable, lux_smooth, lux_threshold, lux_observable, previous_is_sunny)` in `solar.py`. Logic:
+Each configured sensor (PV power, illuminance) is smoothed, then compared with two thresholds; `decide_sunny` in `solar.py` combines the votes.
 
+- **Fixed threshold** — position-only, from the configuration. PV: `max(0, cos(AoI)) × pv_max × pv_sunny_ratio`, AoI from the declared panel azimuth / tilt. Lux: `lux_sunny_ratio × sin(elevation)`.
+- **Clear-sky reference** (`clear_sky.py`) — what the sensor really reads under a clear sky *at this sun position*: the highest smoothed reading seen in each 5° azimuth × 2.5° elevation bin. The same sun position means the same clear-sky reading in any season, and the real orientation, shading and saturation of each sensor are learned rather than modelled. A sensor votes **sunny above `max(fixed, clear_sky_ratio × reference)`** and **cloudy at or below `max(fixed, ⅔ × clear_sky_ratio × reference)`**; in between it keeps the previous state. With the default 0.6 that is sunny above 60% of clear sky, cloudy below 40% — overcast reads 15–30%, thin haze 70% and more.
+- The reference can only **raise** the bar above the fixed threshold. Until a position has been seen under a clear sky — or if it only ever saw grey days — the fixed threshold decides alone, exactly as before v1.25.
+- **Learning**: on first start the reference is seeded from the recorder's hourly means for the two sensors over the past year (once per sensor entity, in the background; changing the entity starts over). After that every cycle teaches it. A bin loses 1% per day it is visited, so it follows soiling or new shade and forgets an outlier; PV readings are capped at 1.2 × `pv_max_watts`. A bin nobody has seen borrows from its neighbours (±10° azimuth, ±2.5° elevation). Stored in `.storage/pergola_bioclimatique.clear_sky`.
 - **OR-combine** observable votes: PV says sunny OR lux says sunny → sunny.
 - **Observability gates**: PV only counts when `cos(angle_of_incidence)` on the panel exceeds `pv_observable_cos` (panel must actually see the sun). Lux only counts when sun azimuth is in `[lux_az_min, lux_az_max]` (lux sensor must see direct sun).
 - **Blind spot**: if neither sensor is observable, hold the previous `is_sunny` state — don't go cloudy just because the geometry is unfavorable.
 - **Hysteresis**: minimum `hysteresis_duration` seconds between state flips (default 15 min). Prevents flickering during scattered clouds.
-
-The PV "sunny" threshold is dynamic: `pv_threshold = max(0, cos(AoI)) × pv_max × pv_sunny_ratio`, where AoI depends on the configured panel azimuth / tilt and the current sun position.
 
 ### Morning calibration
 
@@ -422,13 +428,14 @@ allowed) and then sits at 0% until they dry, reporting `blocked_by: wet_blades`.
 | `pv_max_watts` | 3000 W | 100–20000 | Inverter peak power under ideal conditions. |
 | `pv_panel_azimuth` | = face_azimuth | 0–360 | Compass direction PV panels face. Override if panels are on a different roof slope. |
 | `pv_panel_tilt` | 30° | 0–90 | PV panel tilt from horizontal. |
-| `pv_sunny_ratio` | 0.50 | 0.1–1.0 | Fraction of modelled clear-sky power above which sky is sunny. |
+| `pv_sunny_ratio` | 0.50 | 0.1–1.0 | Fixed PV threshold: fraction of modelled clear-sky power above which sky is sunny. |
 | `pv_smooth_alpha` | 0.4 | 0.1–0.9 | Exponential smoothing weight (higher = more reactive). |
 | `hysteresis_duration` | 900 s | 60–3600 | Minimum time before flipping sunny/cloudy state. |
-| `lux_sunny_ratio` | 25000 lx | 1000–100000 | Lux threshold (applies sin(elevation) factor). |
+| `lux_sunny_ratio` | 25000 lx | 1000–100000 | Fixed lux threshold (applies sin(elevation) factor). |
 | `pv_observable_cos` | 0.4 | 0.0–0.9 | Min cos(AoI) on panel for PV to vote. |
 | `lux_az_min` | 120° | 0–360 | Lux observable: min sun azimuth. |
 | `lux_az_max` | 260° | 0–360 | Lux observable: max sun azimuth. |
+| `clear_sky_ratio` | 0.6 | 0.0–1.0 | Share of the learned clear-sky reading (same sun position) a sensor must exceed to vote sunny. Only ever raises the fixed thresholds. `0` = fixed thresholds only. |
 
 All steps 2–4 parameters are reconfigurable at runtime via **Options** without restarting Home Assistant. When you save Options, the integration reloads automatically.
 

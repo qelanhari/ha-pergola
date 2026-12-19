@@ -169,6 +169,7 @@ _DEFAULT_CONFIG: dict = {
     "pv_observable_cos": 0.4,
     "lux_az_min": 120,
     "lux_az_max": 260,
+    "clear_sky_ratio": 0.6,
 }
 
 
@@ -207,6 +208,7 @@ def minimal_config() -> dict:
         "pv_observable_cos",
         "lux_az_min",
         "lux_az_max",
+        "clear_sky_ratio",
     ):
         cfg.pop(k, None)
     return cfg
